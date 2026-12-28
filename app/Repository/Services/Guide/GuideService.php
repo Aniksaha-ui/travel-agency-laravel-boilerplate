@@ -197,8 +197,8 @@ class GuideService
     }
 
     /**
-     * The guide a customer may review: the guide of their finished package trip,
-     * or the guide who handled their decided visa. Null when there is none.
+     * The guide of a customer's own package trip or visa, or null when there is none.
+     * can_review turns true the day after the trip ends, or once the visa is decided.
      *
      * @param string $type 'booking' or 'visa_application'
      */
@@ -206,29 +206,39 @@ class GuideService
     {
         if ($type === 'booking') {
             // shortcut: credits the package's current guide, store the guide on the booking if packages start changing guides between trips
-            return $this->guideAssignments()
+            $guide = $this->guideAssignments()
                 ->join('bookings', 'bookings.package_id', '=', 'packages.id')
                 ->join('trips', 'bookings.trip_id', '=', 'trips.id')
                 ->join('users', 'guides.user_id', '=', 'users.id')
                 ->where('bookings.id', $id)
                 ->where('bookings.user_id', $userId)
                 ->where('bookings.status', BookingStatus::PAID)
-                ->where('trips.arrival_time', '<', now())
                 ->orderByDesc('guide_packages.id')
-                ->first(['users.id as guide_id', 'users.name as guide_name', 'packages.id as package_id']);
+                ->first(['users.id as guide_id', 'users.name as guide_name', 'packages.id as package_id', DB::raw('date(trips.arrival_time) as trip_ends_on')]);
+
+            if ($guide) {
+                $guide->can_review = $guide->trip_ends_on && $guide->trip_ends_on < today()->toDateString();
+            }
+
+            return $guide;
         }
 
         if (!Schema::hasColumn('visa_applications', 'assigned_to')) {
             return null;
         }
 
-        return DB::table('visa_applications')
+        $guide = DB::table('visa_applications')
             ->join('users', 'visa_applications.assigned_to', '=', 'users.id')
             ->where('visa_applications.id', $id)
             ->where('visa_applications.user_id', $userId)
-            ->whereIn('visa_applications.status', VisaApplicationStatus::finalStatuses())
             ->where('users.role', 'guide')
-            ->first(['users.id as guide_id', 'users.name as guide_name', DB::raw('null as package_id')]);
+            ->first(['users.id as guide_id', 'users.name as guide_name', DB::raw('null as package_id'), 'visa_applications.status']);
+
+        if ($guide) {
+            $guide->can_review = in_array($guide->status, VisaApplicationStatus::finalStatuses(), true);
+        }
+
+        return $guide;
     }
 
     public function customerReview($userId, $type, $id)
@@ -252,7 +262,7 @@ class GuideService
         try {
             $guide = $this->guideToReview($userId, $type, $id);
 
-            if (!$guide) {
+            if (!$guide || !$guide->can_review) {
                 return ["status" => false, "data" => [], "message" => "You can review your guide once your trip has ended or your visa is decided"];
             }
 

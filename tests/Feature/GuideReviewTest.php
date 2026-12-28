@@ -35,7 +35,7 @@ class GuideReviewTest extends TestCase
         DB::table('guides')->insert([['id' => 7, 'user_id' => 2], ['id' => 1, 'user_id' => 7]]);
         DB::table('trips')->insert([
             ['id' => 1, 'trip_name' => 'Winter', 'arrival_time' => now()->subDay()],
-            ['id' => 2, 'trip_name' => 'Summer', 'arrival_time' => now()->addDay()],
+            ['id' => 2, 'trip_name' => 'Summer', 'arrival_time' => today()], // ends today, so it is not over yet
         ]);
         DB::table('packages')->insert([['id' => 10, 'name' => 'Sylhet', 'trip_id' => 1], ['id' => 20, 'name' => 'Bali', 'trip_id' => 1]]);
         DB::table('guide_packages')->insert([
@@ -112,8 +112,8 @@ class GuideReviewTest extends TestCase
         DB::table('visa_applications')->insert(['id' => 1, 'user_id' => 50, 'assigned_to' => 2, 'status' => 'rejected']);
         $this->signIn('users', 50);
 
-        $this->getJson('/api/my-guide-review/booking/1')->assertJsonPath('data.guide_name', 'Karim');
-        $this->getJson('/api/my-guide-review/visa_application/1')->assertJsonPath('data.guide_name', 'Rima');
+        $this->getJson('/api/my-guide-review/booking/1')->assertJsonPath('data.guide_name', 'Karim')->assertJsonPath('data.can_review', true);
+        $this->getJson('/api/my-guide-review/visa_application/1')->assertJsonPath('data.guide_name', 'Rima')->assertJsonPath('data.can_review', true);
         $this->postJson('/api/my-guide-review/booking/1', ['rating' => 6])->assertStatus(422);
         $this->postJson('/api/my-guide-review/booking/1', ['rating' => 5, 'feedback' => 'Kind', 'guide_id' => 2])->assertStatus(200);
         $this->postJson('/api/my-guide-review/booking/1', ['rating' => 1])->assertStatus(422);
@@ -151,8 +151,16 @@ class GuideReviewTest extends TestCase
         $this->postJson('/api/my-guide-review/booking/1', ['rating' => 5])->assertStatus(403);
 
         $this->signIn('users', 50);
-        foreach (['booking/1', 'booking/2', 'booking/3', 'booking/4', 'visa_application/1', 'visa_application/2', 'visa_application/3'] as $target) {
+        $this->getJson('/api/my-guide-review/booking/2')
+            ->assertJsonPath('data.can_review', false)
+            ->assertJsonPath('data.guide_name', 'Karim')
+            ->assertJsonPath('data.trip_ends_on', today()->toDateString());
+        $this->getJson('/api/my-guide-review/visa_application/2')->assertJsonPath('data.can_review', false)->assertJsonPath('data.guide_name', 'Rima');
+
+        foreach (['booking/1', 'booking/3', 'booking/4', 'visa_application/1', 'visa_application/3'] as $target) {
             $this->getJson("/api/my-guide-review/$target")->assertStatus(200)->assertJsonPath('data', []);
+        }
+        foreach (['booking/1', 'booking/2', 'booking/3', 'booking/4', 'visa_application/1', 'visa_application/2', 'visa_application/3'] as $target) {
             $this->postJson("/api/my-guide-review/$target", ['rating' => 5])->assertStatus(422);
         }
         $this->postJson('/api/my-guide-review/guide/2', ['rating' => 5])->assertStatus(404);
