@@ -172,6 +172,9 @@ Route::middleware(['auth:sanctum', 'admin', 'query.monitor'])->group(function ()
     Route::get('admin/guide/dropdown', 'Admin\guide\guideController@getGuidesdropdown');
     Route::post('admin/guide/update', 'Admin\guide\guideController@update');
     Route::get('guide/performance', 'Admin\guide\guideController@getGuidePerformance');
+    Route::post('guide/performance', 'Admin\guide\guideController@guidePerformance');
+    Route::delete('guide/performance/{id}', 'Admin\guide\guideController@deleteGuidePerformance');
+    Route::get('admin/guidepackagesassign', 'Admin\guide\guideController@getGuidePackageAssign');
     Route::get('admin/guide/{id}', 'Admin\guide\guideController@getGuideById');
 
 
@@ -318,7 +321,6 @@ Route::get('/influence/statistics', 'User\InfluenceController@siteStatistics');
 /*************************************Influence api end**************************************/
 
 
-// Route::post('guide/performance', 'Admin\guide\guideController@guidePerformance');
 // Route::get('admin/guide/{id}', 'Admin\guide\guideController@getGuideById');
 
 Route::middleware(['auth:sanctum', 'users', 'query.monitor'])->group(function () {
@@ -345,6 +347,10 @@ Route::middleware(['auth:sanctum', 'users', 'query.monitor'])->group(function ()
     Route::post('/visa/pay', 'User\Visa\VisaApplicationController@pay');
     Route::get('/visa/my-applications', 'User\Visa\VisaApplicationController@myApplications');
     Route::get('/visa/my-applications/{id}', 'User\Visa\VisaApplicationController@show');
+    Route::get('/my-guide-review/{type}/{id}', 'Admin\guide\guideController@customerReview')
+        ->where(['type' => 'booking|visa_application', 'id' => '[0-9]+']);
+    Route::post('/my-guide-review/{type}/{id}', 'Admin\guide\guideController@storeCustomerReview')
+        ->where(['type' => 'booking|visa_application', 'id' => '[0-9]+']);
 });
 
 
@@ -370,7 +376,6 @@ Route::middleware(['auth:sanctum', 'guide'])->group(function () {
 
 
 
-// Route::get('admin/guidepackagesassign', 'Admin\guide\guideController@getGuidePackageAssign');
 
 
 

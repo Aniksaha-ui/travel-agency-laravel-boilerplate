@@ -2,11 +2,14 @@
 
 namespace App\Repository\Services\Guide;
 
+use App\Constants\BookingStatus;
+use App\Constants\VisaApplicationStatus;
 use App\Helpers\admin\FileManageHelper;
 use Exception;
 use Illuminate\Support\Facades\Log;
 use DB;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 
@@ -29,7 +32,12 @@ class GuideService
                 ->join('users', 'guides.user_id', '=', 'users.id')
                 ->where('name', 'like', '%' . $search . '%')
                 ->orWhere('email', 'like', '%' . $search . '%')
-                ->paginate($perPage, ['guides.*', 'name', 'email'], 'page', $page);
+                ->paginate($perPage, [
+                    'guides.*',
+                    'name',
+                    'email',
+                    DB::raw('(select round(avg(rating), 1) from guide_performances where guide_id = guides.user_id) as rating'),
+                ], 'page', $page);
             if ($guides->count() > 0) {
                 return ["status" => true, "data" => $guides, "message" => "Guides list retrived successfully"];
             } else {
@@ -142,17 +150,129 @@ class GuideService
         }
     }
 
+    /**
+     * Packages joined to their guide. guide_packages.guide_id holds users.id in
+     * newer rows but guides.id in older ones, so users.id wins when both match.
+     */
+    private function guideAssignments()
+    {
+        $guideUserIds = DB::table('guides')->pluck('user_id');
+
+        return DB::table('guide_packages')
+            ->join('guides', function ($join) use ($guideUserIds) {
+                $join->on('guides.user_id', '=', 'guide_packages.guide_id')
+                    ->orOn(function ($legacy) use ($guideUserIds) {
+                        $legacy->on('guides.id', '=', 'guide_packages.guide_id')
+                            ->whereNotIn('guide_packages.guide_id', $guideUserIds);
+                    });
+            })
+            ->join('packages', 'guide_packages.package_id', '=', 'packages.id');
+    }
+
     public function guidePerformance($data)
     {
         try {
-            $guidePerformance = DB::table('guide_performances')->insert($data);
-            if ($guidePerformance) {
-                return ["status" => true, "data" => [], "message" => "Guide performance created successfully"];
-            } else {
-                return ["status" => false, "data" => [], "message" => "Guide performance not created"];
+            $assignment = $this->guideAssignments()
+                ->where('guide_packages.id', $data['guide_package_id'])
+                ->first(['guides.user_id', 'guide_packages.package_id']);
+
+            if (!$assignment) {
+                return ["status" => false, "data" => [], "message" => "This guide is no longer assigned to that package"];
             }
+
+            DB::table('guide_performances')->insert([
+                'guide_id' => $assignment->user_id,
+                'package_id' => $assignment->package_id,
+                'rating' => $data['rating'],
+                'feedback' => $data['feedback'],
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return ["status" => true, "data" => [], "message" => "Guide review created successfully"];
         } catch (Exception $ex) {
             Log::info("guideService guidePerformance" . $ex->getMessage());
+            return ["status" => false, "data" => [], "message" => "Internal server error"];
+        }
+    }
+
+    /**
+     * The guide a customer may review: the guide of their finished package trip,
+     * or the guide who handled their decided visa. Null when there is none.
+     *
+     * @param string $type 'booking' or 'visa_application'
+     */
+    private function guideToReview($userId, $type, $id)
+    {
+        if ($type === 'booking') {
+            // shortcut: credits the package's current guide, store the guide on the booking if packages start changing guides between trips
+            return $this->guideAssignments()
+                ->join('bookings', 'bookings.package_id', '=', 'packages.id')
+                ->join('trips', 'bookings.trip_id', '=', 'trips.id')
+                ->join('users', 'guides.user_id', '=', 'users.id')
+                ->where('bookings.id', $id)
+                ->where('bookings.user_id', $userId)
+                ->where('bookings.status', BookingStatus::PAID)
+                ->where('trips.arrival_time', '<', now())
+                ->orderByDesc('guide_packages.id')
+                ->first(['users.id as guide_id', 'users.name as guide_name', 'packages.id as package_id']);
+        }
+
+        if (!Schema::hasColumn('visa_applications', 'assigned_to')) {
+            return null;
+        }
+
+        return DB::table('visa_applications')
+            ->join('users', 'visa_applications.assigned_to', '=', 'users.id')
+            ->where('visa_applications.id', $id)
+            ->where('visa_applications.user_id', $userId)
+            ->whereIn('visa_applications.status', VisaApplicationStatus::finalStatuses())
+            ->where('users.role', 'guide')
+            ->first(['users.id as guide_id', 'users.name as guide_name', DB::raw('null as package_id')]);
+    }
+
+    public function customerReview($userId, $type, $id)
+    {
+        try {
+            $review = DB::table('guide_performances')
+                ->join('users', 'guide_performances.guide_id', '=', 'users.id')
+                ->where('guide_performances.user_id', $userId)
+                ->where("guide_performances.{$type}_id", $id)
+                ->first(['users.name as guide_name', 'guide_performances.rating', 'guide_performances.feedback']);
+
+            return ["status" => true, "data" => $review ?? $this->guideToReview($userId, $type, $id), "message" => "Guide review retrived successfully"];
+        } catch (Exception $ex) {
+            Log::error("guideService customerReview" . $ex->getMessage());
+            return ["status" => false, "data" => [], "message" => "Internal server error"];
+        }
+    }
+
+    public function storeCustomerReview($userId, $type, $id, $data)
+    {
+        try {
+            $guide = $this->guideToReview($userId, $type, $id);
+
+            if (!$guide) {
+                return ["status" => false, "data" => [], "message" => "You can review your guide once your trip has ended or your visa is decided"];
+            }
+
+            // The unique index on that id makes a second review a no-op, even for two requests at once.
+            $added = DB::table('guide_performances')->insertOrIgnore([
+                'user_id' => $userId,
+                'guide_id' => $guide->guide_id,
+                'package_id' => $guide->package_id,
+                "{$type}_id" => $id,
+                'rating' => $data['rating'],
+                'feedback' => $data['feedback'] ?? null,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return $added
+                ? ["status" => true, "data" => [], "message" => "Thank you for your review"]
+                : ["status" => false, "data" => [], "message" => "You have already reviewed this guide"];
+        } catch (Exception $ex) {
+            Log::error("guideService storeCustomerReview" . $ex->getMessage());
             return ["status" => false, "data" => [], "message" => "Internal server error"];
         }
     }
@@ -162,26 +282,40 @@ class GuideService
         try {
 
             $perPage = 10;
-            $guides = DB::table('guides')
-                ->join('users', 'guides.user_id', '=', 'users.id')
-                ->join('guide_performances', 'guides.id', '=', 'guide_performances.guide_id')
-                ->join('packages','guide_performances.package_id','packages.id')
+            $reviews = DB::table('guide_performances')
+                ->join('users', 'guide_performances.guide_id', '=', 'users.id')
+                ->leftJoin('packages', 'guide_performances.package_id', '=', 'packages.id')
                 ->where('users.name', 'like', '%' . $search . '%')
                 ->orWhere('packages.name', 'like', '%' . $search . '%')
-                ->orWhere('email', 'like', '%' . $search . '%')
-                ->paginate($perPage, ['guide_performances.*', 'users.name', 'email','packages.name as package_name'], 'page', $page);
-            if ($guides->count() > 0) {
-                return ["status" => true, "data" => $guides, "message" => "Guides performance list retrived successfully"];
-            } else {
-                return ["status" => true, "data" => [], "message" => "No guides found"];
-            }
+                ->orWhere('guide_performances.feedback', 'like', '%' . $search . '%')
+                ->orderByDesc('guide_performances.id')
+                ->paginate($perPage, ['guide_performances.*', 'users.name as guide_name', 'packages.name as package_name'], 'page', $page);
+
+            $customers = DB::table('users')->whereIn('id', $reviews->pluck('user_id'))->pluck('name', 'id');
+            $reviews->each(function ($review) use ($customers) {
+                $review->customer_name = $customers[$review->user_id] ?? null;
+            });
+
+            return ["status" => true, "data" => $reviews, "message" => "Guide reviews retrived successfully"];
         } catch (Exception $ex) {
             Log::info("guideService getGuidePerformance" . $ex->getMessage());
             return ["status" => false, "data" => [], "message" => "Internal server error"];
         }
     }
 
+    public function deleteGuidePerformance($id)
+    {
+        try {
+            if (!DB::table('guide_performances')->where('id', $id)->delete()) {
+                return ["status" => false, "data" => [], "message" => "Guide review not found"];
+            }
 
+            return ["status" => true, "data" => [], "message" => "Guide review deleted successfully"];
+        } catch (Exception $ex) {
+            Log::info("guideService deleteGuidePerformance" . $ex->getMessage());
+            return ["status" => false, "data" => [], "message" => "Internal server error"];
+        }
+    }
 
     public function getGuidesdropdown()
     {
@@ -201,23 +335,15 @@ class GuideService
         }
     }
 
-    public function getGuidePackageAssign($page, $search)
+    public function getGuidePackageAssign()
     {
         try {
-            $perPage = 10;
-            $response = DB::table('guide_packages')
-                ->join('guides', 'guide_packages.guide_id', '=', 'guides.id')
-                ->join('packages', 'guide_packages.package_id', '=', 'packages.id')
+            $assignments = $this->guideAssignments()
                 ->join('users', 'guides.user_id', '=', 'users.id')
-                ->where('users.name', 'like', '%' . $search . '%')
-                ->orWhere('packages.name', 'like', '%' . $search . '%')
-                ->paginate($perPage, ['*'], 'page', $page);
+                ->orderBy('packages.name')
+                ->get(['guide_packages.id', 'packages.name as package_name', 'users.name as guide_name']);
 
-            if ($response->count() > 0) {
-                return ["status" => true, "data" => $response, "message" => "Guides list retrived successfully"];
-            } else {
-                return ["status" => true, "data" => [], "message" => "No guides found"];
-            }
+            return ["status" => true, "data" => $assignments, "message" => "Guide assignments retrived successfully"];
         } catch (Exception $ex) {
             Log::info("guideService getGuidePackageAssign" . $ex->getMessage());
             return ["status" => false, "data" => [], "message" => "Internal server error"];
@@ -229,11 +355,9 @@ class GuideService
         try {
 
             $perPage = 10;
-            $guideEmployeeId = DB::table('guides')->where('user_id', Auth::id())->value('id');
-            $costingList = DB::table('guide_packages')
-                ->join('packages', 'guide_packages.package_id', '=', 'packages.id')
+            $costingList = $this->guideAssignments()
                 ->join('trips', 'packages.trip_id', '=', 'trips.id')
-                ->where('guide_id', $guideEmployeeId)
+                ->where('guides.user_id', Auth::id())
                 ->select('trips.trip_name', 'packages.name as package_name', 'packages.id as id', 'packages.image')
                 ->where(function ($query) use ($search) {
                     $query->where('packages.name', 'like', '%' . $search . '%')
@@ -288,18 +412,11 @@ class GuideService
         try {
 
             $perPage = 10;
-            $guideEmployeeId = DB::table('guides')->where('user_id', Auth::id())->value('id');
             $costingList = DB::table('guide_performances')
-                ->join('packages', 'guide_performances.package_id', '=', 'packages.id')
-                ->join('trips', 'packages.trip_id', '=', 'trips.id')
-                ->where('guide_id', $guideEmployeeId)
-                ->where('package_id', $packageId)
-                ->select('guide_performances.*')
-                ->where(function ($query) use ($search) {
-                    $query->where('packages.name', 'like', '%' . $search . '%')
-                        ->orWhere('trips.trip_name', 'like', '%' . $search . '%')
-                        ->orWhere('packages.name', 'like', '%' . $search . '%');
-                })
+                ->where('guide_id', Auth::id())
+                ->where('package_id', $packageId) // no package_id lists the visa reviews
+                ->where(DB::raw("coalesce(feedback, '')"), 'like', '%' . $search . '%')
+                ->orderByDesc('id')
                 ->paginate($perPage, ['*'], 'page', $page);
 
             if ($costingList->count() > 0) {

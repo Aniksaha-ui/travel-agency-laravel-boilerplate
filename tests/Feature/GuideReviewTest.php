@@ -1,0 +1,161 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Http\Middleware\QueryMonitor;
+use App\User;
+use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class GuideReviewTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->withoutMiddleware(QueryMonitor::class); // it writes to the real query_logs table
+
+        // The real tables are MyISAM and cannot roll back, so temporary tables hide them for this connection.
+        DB::statement('CREATE TEMPORARY TABLE users (id INT, name VARCHAR(50), email VARCHAR(50), role VARCHAR(10))');
+        DB::statement('CREATE TEMPORARY TABLE guides (id INT, user_id INT, rating VARCHAR(10))');
+        DB::statement('CREATE TEMPORARY TABLE trips (id INT, trip_name VARCHAR(50), arrival_time DATETIME)');
+        DB::statement('CREATE TEMPORARY TABLE packages (id INT, name VARCHAR(50), trip_id INT, image VARCHAR(50))');
+        DB::statement('CREATE TEMPORARY TABLE guide_packages (id INT, guide_id INT, package_id INT)');
+        DB::statement('CREATE TEMPORARY TABLE trip_package_costings (guide_id INT, cost_amount INT)');
+        DB::statement('CREATE TEMPORARY TABLE guide_performances (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT, guide_id INT, package_id INT, booking_id INT UNIQUE, visa_application_id INT UNIQUE, rating DECIMAL(3,2), feedback TEXT, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL)');
+        DB::statement('CREATE TEMPORARY TABLE bookings (id INT, user_id INT, package_id VARCHAR(20), trip_id INT, status VARCHAR(20))');
+        DB::statement('CREATE TEMPORARY TABLE visa_applications (id INT, user_id INT, assigned_to INT, status VARCHAR(20))');
+
+        DB::table('users')->insert([
+            ['id' => 2, 'name' => 'Rima', 'role' => 'guide'],
+            ['id' => 7, 'name' => 'Karim', 'role' => 'guide'],
+            ['id' => 50, 'name' => 'Nadia', 'role' => 'users'],
+        ]);
+        // Rima's guides.id (7) equals Karim's users.id, so a wrong lookup would credit the wrong guide.
+        DB::table('guides')->insert([['id' => 7, 'user_id' => 2], ['id' => 1, 'user_id' => 7]]);
+        DB::table('trips')->insert([
+            ['id' => 1, 'trip_name' => 'Winter', 'arrival_time' => now()->subDay()],
+            ['id' => 2, 'trip_name' => 'Summer', 'arrival_time' => now()->addDay()],
+        ]);
+        DB::table('packages')->insert([['id' => 10, 'name' => 'Sylhet', 'trip_id' => 1], ['id' => 20, 'name' => 'Bali', 'trip_id' => 1]]);
+        DB::table('guide_packages')->insert([
+            ['id' => 100, 'guide_id' => 7, 'package_id' => 10], // users.id
+            ['id' => 200, 'guide_id' => 1, 'package_id' => 20], // older row holding guides.id
+        ]);
+    }
+
+    private function signIn($role, $id)
+    {
+        $user = new User(['role' => $role]);
+        $user->id = $id;
+        Sanctum::actingAs($user);
+    }
+
+    private function review(array $data)
+    {
+        return $this->postJson('/api/guide/performance', $data);
+    }
+
+    public function testAdminReviewReachesTheAssignedGuideAndTheirRating()
+    {
+        DB::table('trip_package_costings')->insert(['guide_id' => 7, 'cost_amount' => 500]);
+        $this->signIn('admin', 99);
+
+        $this->review(['guide_package_id' => 100, 'rating' => 5, 'feedback' => 'Great'])->assertJsonPath('isExecture', 'success');
+        $this->review(['guide_package_id' => 200, 'rating' => 2, 'feedback' => 'Late'])->assertJsonPath('isExecture', 'success');
+
+        $this->getJson('/api/guide/performance')
+            ->assertJsonPath('data.total', 2)
+            ->assertJsonPath('data.data.0.guide_name', 'Karim')
+            ->assertJsonPath('data.data.0.package_name', 'Bali');
+        $ratings = collect($this->getJson('/api/guides')->json('data.data'))->pluck('rating', 'name');
+        $this->assertEquals(['Karim' => '3.5', 'Rima' => null], $ratings->all());
+        $this->getJson('/api/admin/guideEfficency')->assertJsonPath('data.0.total_trip_cost', '500');
+
+        $this->signIn('guide', 7);
+        $this->postJson('/api/guide/myAssignPackage')->assertJsonPath('data.total', 2);
+        $this->postJson('/api/guide/myFeedBackByPackage', ['package_id' => 20])->assertJsonPath('data.data.0.feedback', 'Late');
+        $this->signIn('guide', 2);
+        $this->postJson('/api/guide/myAssignPackage')->assertJsonPath('data', []);
+    }
+
+    public function testInvalidReviewsAreRejected()
+    {
+        $this->signIn('admin', 99);
+
+        $this->review(['guide_package_id' => 100, 'rating' => 6, 'feedback' => 'x'])->assertStatus(422);
+        $this->review(['guide_package_id' => 100, 'rating' => 4])->assertStatus(422);
+        $this->review(['guide_package_id' => 999, 'rating' => 4, 'feedback' => 'x'])->assertJsonPath('isExecture', 'failed');
+        $this->assertSame(0, DB::table('guide_performances')->count());
+    }
+
+    public function testOnlyAdminsCanAddOrDeleteReviews()
+    {
+        DB::table('guide_performances')->insert(['guide_id' => 7, 'package_id' => 10, 'rating' => 1, 'feedback' => 'Poor']);
+
+        $this->deleteJson('/api/guide/performance/1')->assertStatus(401);
+        foreach (['guide', 'users'] as $role) {
+            $this->signIn($role, 7);
+            $this->review(['guide_package_id' => 100, 'rating' => 5, 'feedback' => 'x'])->assertStatus(403);
+            $this->deleteJson('/api/guide/performance/1')->assertStatus(403);
+        }
+        $this->assertSame(1, DB::table('guide_performances')->count());
+
+        $this->signIn('admin', 99);
+        $this->deleteJson('/api/guide/performance/1')->assertJsonPath('isExecture', 'success');
+        $this->deleteJson('/api/guide/performance/1')->assertJsonPath('isExecture', 'failed');
+    }
+
+    public function testCustomersReviewTheGuideOfTheirTripAndVisaOnce()
+    {
+        DB::table('bookings')->insert(['id' => 1, 'user_id' => 50, 'package_id' => '20', 'trip_id' => 1, 'status' => 'paid']);
+        DB::table('visa_applications')->insert(['id' => 1, 'user_id' => 50, 'assigned_to' => 2, 'status' => 'rejected']);
+        $this->signIn('users', 50);
+
+        $this->getJson('/api/my-guide-review/booking/1')->assertJsonPath('data.guide_name', 'Karim');
+        $this->getJson('/api/my-guide-review/visa_application/1')->assertJsonPath('data.guide_name', 'Rima');
+        $this->postJson('/api/my-guide-review/booking/1', ['rating' => 6])->assertStatus(422);
+        $this->postJson('/api/my-guide-review/booking/1', ['rating' => 5, 'feedback' => 'Kind', 'guide_id' => 2])->assertStatus(200);
+        $this->postJson('/api/my-guide-review/booking/1', ['rating' => 1])->assertStatus(422);
+        $this->postJson('/api/my-guide-review/visa_application/1', ['rating' => 4])->assertStatus(200);
+        $this->getJson('/api/my-guide-review/booking/1')->assertJsonPath('data.feedback', 'Kind');
+        $this->assertSame(2, DB::table('guide_performances')->count());
+
+        $this->signIn('guide', 2);
+        $this->postJson('/api/guide/myFeedBackByPackage')->assertJsonPath('data.total', 1)->assertJsonPath('data.data.0.rating', '4.00');
+
+        $this->signIn('admin', 99);
+        $this->getJson('/api/guide/performance')
+            ->assertJsonPath('data.data.0.visa_application_id', 1)
+            ->assertJsonPath('data.data.1.guide_name', 'Karim')
+            ->assertJsonPath('data.data.1.package_name', 'Bali')
+            ->assertJsonPath('data.data.1.customer_name', 'Nadia');
+    }
+
+    public function testCustomersCannotReviewBeforeTheEndOrForSomeoneElse()
+    {
+        DB::table('bookings')->insert([
+            ['id' => 1, 'user_id' => 51, 'package_id' => '20', 'trip_id' => 1, 'status' => 'paid'], // someone else's
+            ['id' => 2, 'user_id' => 50, 'package_id' => '20', 'trip_id' => 2, 'status' => 'paid'], // trip still running
+            ['id' => 3, 'user_id' => 50, 'package_id' => '20', 'trip_id' => 1, 'status' => 'cancelled'],
+            ['id' => 4, 'user_id' => 50, 'package_id' => null, 'trip_id' => 1, 'status' => 'paid'], // no package, so no guide
+        ]);
+        DB::table('visa_applications')->insert([
+            ['id' => 1, 'user_id' => 51, 'assigned_to' => 2, 'status' => 'approved'], // someone else's
+            ['id' => 2, 'user_id' => 50, 'assigned_to' => 2, 'status' => 'processing'],
+            ['id' => 3, 'user_id' => 50, 'assigned_to' => 0, 'status' => 'approved'], // nobody assigned
+        ]);
+
+        $this->postJson('/api/my-guide-review/booking/1', ['rating' => 5])->assertStatus(401);
+        $this->signIn('guide', 7);
+        $this->postJson('/api/my-guide-review/booking/1', ['rating' => 5])->assertStatus(403);
+
+        $this->signIn('users', 50);
+        foreach (['booking/1', 'booking/2', 'booking/3', 'booking/4', 'visa_application/1', 'visa_application/2', 'visa_application/3'] as $target) {
+            $this->getJson("/api/my-guide-review/$target")->assertStatus(200)->assertJsonPath('data', []);
+            $this->postJson("/api/my-guide-review/$target", ['rating' => 5])->assertStatus(422);
+        }
+        $this->postJson('/api/my-guide-review/guide/2', ['rating' => 5])->assertStatus(404);
+        $this->assertSame(0, DB::table('guide_performances')->count());
+    }
+}

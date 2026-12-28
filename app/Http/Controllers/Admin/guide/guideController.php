@@ -74,11 +74,9 @@ class guideController extends Controller
     {
 
         $validator = Validator::make($request->all(), [
-            'package_id' => 'required|integer|exists:packages,id',
-            'guide_id' => 'required|integer|exists:guides,id',
+            'guide_package_id' => 'required|integer',
             'rating' => 'required|integer|min:1|max:5',
-
-            'feedback'  => 'required|string',
+            'feedback'  => 'required|string|max:1000',
         ]);
 
         if ($validator->fails()) {
@@ -88,7 +86,7 @@ class guideController extends Controller
         }
         try {
             Log::info("guideController guidePerformance" . json_encode($request->all()));
-            $response = $this->guideService->guidePerformance($request->all());
+            $response = $this->guideService->guidePerformance($validator->validated());
             Log::info("guideController guidePerformance response" . json_encode($response));
             return $this->serviceResponse($response);
         } catch (Exception $ex) {
@@ -110,6 +108,36 @@ class guideController extends Controller
             Log::error("guideController getGuidePerformance" . $ex->getMessage());
             return $this->failedResponse();
         }
+    }
+
+    public function deleteGuidePerformance($id)
+    {
+        return $this->serviceResponse($this->guideService->deleteGuidePerformance($id));
+    }
+
+    public function customerReview(Request $request, $type, $id)
+    {
+        $response = $this->guideService->customerReview($request->user()->id, $type, $id);
+
+        return $this->serviceResponse($response, $this->serviceStatusCode($response));
+    }
+
+    public function storeCustomerReview(Request $request, $type, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'rating' => 'required|integer|min:1|max:5',
+            'feedback' => 'nullable|string|max:1000',
+        ]);
+
+        if ($validator->fails()) {
+            return $this->failedResponse('Validation failed', 422, [
+                'errors' => $validator->errors(),
+            ]);
+        }
+
+        $response = $this->guideService->storeCustomerReview($request->user()->id, $type, $id, $validator->validated());
+
+        return $this->serviceResponse($response, $this->serviceStatusCode($response));
     }
 
 
@@ -138,15 +166,10 @@ class guideController extends Controller
     }
 
 
-    public function getGuidePackageAssign(Request $request)
+    public function getGuidePackageAssign()
     {
         try {
-            $page = $request->query('page');
-            $search = $request->query('search');
-            Log::info(json_encode($request->page));
-
-            $response = $this->guideService->getGuidePackageAssign($page, $search);
-            Log::info(json_encode($response));
+            $response = $this->guideService->getGuidePackageAssign();
             return $this->serviceResponse($response);
         } catch (Exception $ex) {
             Log::error("guideController getGuidePackageAssign" . $ex->getMessage());

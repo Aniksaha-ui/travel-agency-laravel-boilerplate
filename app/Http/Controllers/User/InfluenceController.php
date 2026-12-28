@@ -2,6 +2,9 @@
 
 namespace App\Http\Controllers\User;
 
+use App\Constants\BookingStatus;
+use App\Constants\TicketStatus;
+use App\Constants\VisaApplicationStatus;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -63,21 +66,25 @@ class InfluenceController extends Controller
     }
 
     /**
-     * Get aggregate statistics for trust building.
+     * Public site figures. Every value is a plain count of real records;
+     * visa_approval_rate is null until an application has been decided.
      */
     public function siteStatistics()
     {
-        $totalBookings = DB::table('package_bookings')->count();
-        $totalPackages = DB::table('packages')->count();
-        $totalUsers = DB::table('users')->count();
-        
+        $approved = DB::table('visa_applications')->where('status', VisaApplicationStatus::APPROVED)->count();
+        $decided = DB::table('visa_applications')->whereIn('status', VisaApplicationStatus::finalStatuses())->count();
+
         return response()->json([
             'status' => 'success',
             'data' => [
-                'travelers_served' => $totalUsers + 1500, 
-                'successful_trips' => $totalBookings + 2400,
-                'destinations' => $totalPackages + 45,
-                'customer_rating' => 4.8
+                'customers_booked' => DB::table('bookings')->where('status', BookingStatus::PAID)->distinct()->count('user_id'),
+                'confirmed_bookings' => DB::table('bookings')->where('status', BookingStatus::PAID)->count(),
+                'trip_destinations' => DB::table('trips')
+                    ->join('routes', 'trips.route_id', '=', 'routes.id')
+                    ->distinct()
+                    ->count('routes.destination'),
+                'visa_approval_rate' => $decided ? round($approved / $decided * 100, 1) : null,
+                'tickets_closed' => DB::table('tickets')->where('status', TicketStatus::DECLINE)->count(),
             ]
         ]);
     }

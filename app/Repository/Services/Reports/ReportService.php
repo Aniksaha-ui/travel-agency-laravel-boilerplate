@@ -312,14 +312,12 @@ class ReportService
         try {
             $report = DB::table('users as u')
                 ->join('guide_packages as gp', 'gp.guide_id', '=', 'u.id')
-                ->leftJoin('guide_performances as gperf', 'gperf.guide_id', '=', 'u.id')
-                ->leftJoin('trip_package_costings as tpc', 'tpc.guide_id', '=', 'u.id')
                 ->select(
                     'u.id as guide_id',
                     'u.name as guide_name',
                     DB::raw('COUNT(DISTINCT gp.package_id) as total_packages'),
-                    DB::raw('ROUND(AVG(gperf.rating), 2) as avg_rating'),
-                    DB::raw('COALESCE(SUM(tpc.cost_amount), 0) as total_trip_cost')
+                    DB::raw('(SELECT ROUND(AVG(rating), 2) FROM guide_performances WHERE guide_id = u.id) as avg_rating'),
+                    DB::raw('(SELECT COALESCE(SUM(cost_amount), 0) FROM trip_package_costings WHERE guide_id = u.id) as total_trip_cost')
                 )
                 ->groupBy('u.id', 'u.name') // Include name if strict SQL mode is enabled
                 ->get();
