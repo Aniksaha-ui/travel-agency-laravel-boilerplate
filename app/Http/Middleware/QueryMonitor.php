@@ -22,12 +22,10 @@ class QueryMonitor
         $requestId = Str::uuid();
 
         DB::listen(function ($query) use ($request, $action, $uri, $requestId) {
-
-            $sqlWithBindings = $this->getRealQuery($query->sql, $query->bindings);
+            // Without the values: they contain passwords, passport and account numbers.
             self::$queries[] = [
                 'request_id'=> $requestId,
-                'sql'        => $sqlWithBindings,
-                'bindings'   => json_encode($query->bindings),
+                'sql'        => $query->sql,
                 'controller' => $action,
                 'route'      => $uri,
                 'time_ms'    => $query->time,
@@ -47,18 +45,6 @@ class QueryMonitor
     public function terminate($request, $response)
     {
         DB::table('query_logs')->insert(self::$queries);
-    }
-
-
-
-     protected function getRealQuery($sql, $bindings)
-    {
-        foreach ($bindings as $binding) {
-            // quote string values
-            $value = is_numeric($binding) ? $binding : "'" . addslashes($binding) . "'";
-            $sql = preg_replace('/\?/', $value, $sql, 1);
-        }
-        return $sql;
     }
 
 }

@@ -7,7 +7,6 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use App\User;
 use App\Repository\Services\Monitoring\TelegramService;
-use Illuminate\Support\Facades\Log;
 
 class AuthController extends Controller
 {
@@ -28,9 +27,6 @@ class AuthController extends Controller
 
     public function login(Request $request)
     {
-
-        
-      Log::info(Hash::make($request->password));
         // Validate the request
         $request->validate([
             'email' => 'required|email',
@@ -75,11 +71,7 @@ class AuthController extends Controller
             'name' => $request->name,
             'email' => $request->email,
             'password' => Hash::make($request->password),
-            'role' => 'users', 
-            'address' => $request->address ?? '',
-             'mobile' => $request->mobile ?? '',
-             'company_name' =>$request->company_name ?? '',
-             'company_address' =>$request->company_address ?? '',
+            'role' => 'users',
         ]);
 
         // Generate a token for the user

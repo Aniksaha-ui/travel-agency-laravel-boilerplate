@@ -6,8 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Repository\Services\Ticket\TicketService;
 use Exception;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 
 class ticketController extends Controller
 {
@@ -20,28 +20,25 @@ class ticketController extends Controller
     }
 
 
-    public function createTicket(Request $request){
-    try {
-                $response = $this->ticketService->store($request->all());
-                if ($response['isExecute'] == true) {
-                    return response()->json([
-                        'isExecute' => $response['isExecute'],
-                        'data' => $response['data'],
-                        'message' => $response['message'],
-                    ], 200);
-                } else {
-                    return response()->json([
-                        'isExecute' => $response['isExecute'],
-                        'data' => [],
-                        'message' => $response['message'],
-                    ], 200);
-                }
-            } catch (\Exception $e) {
-                DB::rollBack();
-                return response()->json(['error' => 'Failed to create hotel', 'message' => $e->getMessage()], 500);
-            }
+    public function createTicket(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'title' => 'required|string|max:191',
+            'description' => 'required|string|max:5000',
+            'remarks' => 'nullable|string|max:191',
+            'attachment' => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:5120',
+        ]);
 
+        if ($validator->fails()) {
+            return response()->json([
+                'isExecute' => false,
+                'data' => [],
+                'message' => $validator->errors()->first(),
+            ], 422);
         }
+
+        return response()->json($this->ticketService->store($validator->validated()), 200);
+    }
 
     public function ticketList(Request $request){
     try {

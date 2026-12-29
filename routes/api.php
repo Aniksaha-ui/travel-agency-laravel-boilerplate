@@ -30,6 +30,12 @@ Route::middleware(['auth:sanctum', 'query.monitor'])->group(function () {
     Route::get('/admin/menu', 'Admin\MenuController@index');
 });
 
+// For every role. Without query.monitor: both sites call this every minute and would fill query_logs.
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/notifications', 'NotificationController@index');
+    Route::post('/notifications/read', 'NotificationController@markAsRead');
+});
+
 Route::middleware(['auth:sanctum', 'admin', 'query.monitor'])->group(function () {
 
     /*************************************routes api start**************************************/
@@ -51,9 +57,6 @@ Route::middleware(['auth:sanctum', 'admin', 'query.monitor'])->group(function ()
 
     Route::get('/admin/users', 'Admin\Users\UserController@index');
     Route::get('/admin/users/{id}/profile', 'Admin\Users\UserController@profile');
-    Route::post('/admin/users', 'Admin\Users\UserController@insert');
-    Route::get('/admin/users/{id}', 'Admin\Users\UserController@findUserById');
-    Route::delete('/admin/users/{id}', 'Admin\Users\UserController@delete');
 
     /*************************************users api end**************************************/
 
@@ -379,5 +382,8 @@ Route::middleware(['auth:sanctum', 'guide'])->group(function () {
 
 //payment redirect
 Route::post('/payment/success', 'User\booking\bookingController@successPayment')->name('payment.success');
-Route::post('/users/order/fail', 'User\booking\bookingController@successPayment')->name('payment.fail');
-Route::post('/users/order/cancel', 'User\booking\bookingController@successPayment')->name('payment.cancel');
+Route::post('/users/order/fail', 'User\booking\bookingController@failedPayment')->name('payment.fail');
+Route::post('/users/order/cancel', 'User\booking\bookingController@failedPayment')->name('payment.cancel');
+Route::post('/visa/payment/success', 'User\Visa\VisaApplicationController@paymentSuccess')->name('visa.payment.success');
+Route::post('/visa/payment/fail', 'User\Visa\VisaApplicationController@paymentFailed')->defaults('paymentStatus', 'failed')->name('visa.payment.fail');
+Route::post('/visa/payment/cancel', 'User\Visa\VisaApplicationController@paymentFailed')->defaults('paymentStatus', 'cancelled')->name('visa.payment.cancel');

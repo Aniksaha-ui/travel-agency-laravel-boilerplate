@@ -2,7 +2,9 @@
 
 namespace App\Repository\Services\Packages;
 
+use App\Constants\NotificationType;
 use App\Helpers\admin\FileManageHelper;
+use App\Repository\Services\Notification\NotificationService;
 use Exception;
 use Illuminate\Support\Facades\Log;
 use DB;
@@ -14,6 +16,12 @@ class PackageService
 {
 
     protected $contact;
+    private $notificationService;
+
+    public function __construct(NotificationService $notificationService)
+    {
+        $this->notificationService = $notificationService;
+    }
 
     public function index()
     {
@@ -185,6 +193,7 @@ class PackageService
                     'package_id' => $packageId,
                     'guide_id' => $data['guide_id']
                 ]);
+                $this->notificationService->send($data['guide_id'], NotificationType::PACKAGE, 'New package assigned', "You are the guide for {$data['name']}.");
             }
 
             DB::commit();

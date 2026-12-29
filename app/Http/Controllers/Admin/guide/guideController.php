@@ -8,9 +8,17 @@ use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 
 class guideController extends Controller
 {
+
+    private const COSTING_RULES = [
+        'package_id' => 'required|exists:packages,id',
+        'cost_type' => 'required|string|max:191',
+        'cost_amount' => 'required|numeric|min:0.01', // a negative cost would add money to the company account
+        'description' => 'nullable|string',
+    ];
 
     protected $guideService;
     public function __construct(GuideService $guideService)
@@ -34,10 +42,20 @@ class guideController extends Controller
 
     public function store(Request $request)
     {
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|string|max:191',
+            'email' => 'required|email|max:191|unique:users,email',
+            'phone' => 'required|string|max:191',
+            'bio' => 'nullable|string|max:191',
+            'password' => 'required|string|min:8',
+        ]);
+
+        if ($validator->fails()) {
+            return $this->failedResponse($validator->errors()->first(), 422);
+        }
+
         try {
-            Log::info("guideController request" . json_encode($request->all()));
-            $response = $this->guideService->store($request->all());
-            Log::info("guideController response" . json_encode($response));
+            $response = $this->guideService->store($validator->validated());
             return $this->serviceResponse($response);
         } catch (Exception $ex) {
             Log::error("guideController" . $ex->getMessage());
@@ -59,10 +77,21 @@ class guideController extends Controller
 
     public function update(Request $request)
     {
+        $validator = Validator::make($request->all(), [
+            'user_id' => 'required|exists:guides,user_id',
+            'name' => 'required|string|max:191',
+            'email' => ['required', 'email', 'max:191', Rule::unique('users', 'email')->ignore($request->input('user_id'))],
+            'phone' => 'required|string|max:191',
+            'bio' => 'nullable|string|max:191',
+            'password' => 'nullable|string|min:8',
+        ]);
+
+        if ($validator->fails()) {
+            return $this->failedResponse($validator->errors()->first(), 422);
+        }
+
         try {
-            Log::info("guideController update" . json_encode($request->all()));
-            $response = $this->guideService->update($request->all());
-            Log::info("guideController update response" . json_encode($response));
+            $response = $this->guideService->update($validator->validated());
             return $this->serviceResponse($response);
         } catch (Exception $ex) {
             Log::error("guideController" . $ex->getMessage());
@@ -143,9 +172,14 @@ class guideController extends Controller
 
     public function costingByPackage(Request $request)
     {
+        $validator = Validator::make($request->all(), self::COSTING_RULES);
+
+        if ($validator->fails()) {
+            return $this->failedResponse($validator->errors()->first(), 422);
+        }
+
         try {
-            $request = $request->all();
-            $response = $this->guideService->costingByPackage($request);
+            $response = $this->guideService->costingByPackage($request->all());
             Log::info("guideController costingByPackage response" . json_encode($response));
             return $this->serviceResponse($response);
         } catch (Exception $ex) {
@@ -228,6 +262,12 @@ class guideController extends Controller
 
     public function updatePackageCosting(Request $request)
     {
+        $validator = Validator::make($request->all(), ['costing_id' => 'required|integer'] + self::COSTING_RULES);
+
+        if ($validator->fails()) {
+            return $this->failedResponse($validator->errors()->first(), 422);
+        }
+
         try {
             $response = $this->guideService->updatePackageCosting($request->all());
             return $this->serviceResponse($response);

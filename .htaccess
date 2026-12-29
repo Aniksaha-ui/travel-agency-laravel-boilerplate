@@ -1,0 +1,9 @@
+# Only a safety net. The domain should point at the public folder.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    RewriteRule ^\.(?!well-known/) - [F]
+    RewriteRule ^(app|bootstrap|config|database|postman|resources|routes|storage|tests|vendor)(/|$) - [F]
+    RewriteRule ^(artisan|(?!index\.php$)[^/]+\.(php|json|lock|xml|yml|md|txt|log|sql|zip|gz))$ - [F]
+    RewriteRule ^error_log$ - [F]
+</IfModule>

@@ -5,6 +5,8 @@ namespace App\Repository\Services\Reports;
 use App\Constants\ApiResponseStatus;
 use App\Constants\BookingStatus;
 use App\Constants\BookingType;
+use App\Constants\TicketStatus;
+use App\Repository\Services\Guide\GuideService;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Facades\Log;
@@ -13,7 +15,12 @@ use DB;
 class ReportService
 {
 
-    protected $contact;
+    private $guideService;
+
+    public function __construct(GuideService $guideService)
+    {
+        $this->guideService = $guideService;
+    }
 
     /**
      * Get all contacts.
@@ -251,25 +258,20 @@ class ReportService
         try {
             $perPage = 10;
             $report =  DB::table('packages as p')
-                ->leftJoin(
+                ->join(
                     DB::raw('(
                                 SELECT 
                                     package_id,
                                     COUNT(*) AS total_bookings,
                                     SUM(total_cost) AS total_income
                                 FROM package_bookings
+                                WHERE payment_status <> "cancelled"
+                                GROUP BY package_id
                             ) as pb_data'),
                     'pb_data.package_id',
                     '=',
                     'p.id'
-
-
                 )
-                ->join('bookings as b', function ($join) {
-                    $join->on('p.id', '=', 'b.package_id')
-                        ->where('b.status', '!=', BookingStatus::CANCELLED);
-                })
-
                 ->leftJoin(DB::raw('(
                     SELECT 
                         package_id,
@@ -280,15 +282,14 @@ class ReportService
                 ->select(
                     'p.id as package_id',
                     'p.name as package_name',
-                    DB::raw('COALESCE(pb_data.total_bookings, 0) as total_bookings'),
-                    DB::raw('COALESCE(pb_data.total_income, 0) as total_income'),
+                    'pb_data.total_bookings',
+                    'pb_data.total_income',
                     DB::raw('COALESCE(tc_data.total_expense, 0) as total_expense'),
-                    DB::raw('(COALESCE(pb_data.total_income, 0) - COALESCE(tc_data.total_expense, 0)) as net_profit')
+                    DB::raw('(pb_data.total_income - COALESCE(tc_data.total_expense, 0)) as net_profit')
                 )
                 ->where(function ($query) use ($search) {
                     $query->where('p.name', 'like', '%' . $search . '%');
                 })
-                ->groupBy('pb_data.package_id')
                 ->paginate($perPage);
 
             if ($report->count() > 0) {
@@ -336,27 +337,47 @@ class ReportService
         try {
             $perPage = 10;
 
+            // One subquery per total: joining these tables directly multiplies the amounts.
             $report =  DB::table('users as u')
-                ->leftJoin('bookings as b', 'u.id', '=', 'b.user_id')
-                ->leftJoin('payments as p', 'p.booking_id', '=', 'b.id')
-                ->leftJoin('refunds as r', 'r.booking_id', '=', 'b.id')
-                ->leftJoin('package_bookings as pb', 'pb.user_id', '=', 'u.id')
+                ->join(DB::raw('(
+                    SELECT user_id, COUNT(*) AS total
+                    FROM bookings
+                    WHERE status = "' . BookingStatus::PAID . '"
+                    GROUP BY user_id
+                ) as b'), 'b.user_id', '=', 'u.id')
+                ->leftJoin(DB::raw('(
+                    SELECT user_id, COUNT(*) AS total
+                    FROM package_bookings
+                    GROUP BY user_id
+                ) as pb'), 'pb.user_id', '=', 'u.id')
+                ->leftJoin(DB::raw('(
+                    SELECT b.user_id, SUM(p.amount) AS total
+                    FROM payments p
+                    JOIN bookings b ON b.id = p.booking_id
+                    WHERE b.status = "' . BookingStatus::PAID . '"
+                    OR b.id IN (SELECT booking_id FROM refunds)
+                    GROUP BY b.user_id
+                ) as paid'), 'paid.user_id', '=', 'u.id')
+                ->leftJoin(DB::raw('(
+                    SELECT b.user_id, SUM(r.amount) AS total
+                    FROM refunds r
+                    JOIN bookings b ON b.id = r.booking_id
+                    GROUP BY b.user_id
+                ) as refunded'), 'refunded.user_id', '=', 'u.id')
                 ->select(
                     'u.id as user_id',
                     'u.name',
-                    DB::raw('COUNT(DISTINCT b.id) as total_trip_bookings'),
-                    DB::raw('COUNT(DISTINCT pb.id) as total_package_bookings'),
-                    DB::raw('COALESCE(SUM(p.amount), 0) as total_paid'),
-                    DB::raw('COALESCE(SUM(r.amount), 0) as total_refunded'),
-                    DB::raw('(COALESCE(SUM(p.amount), 0) - COALESCE(SUM(r.amount), 0)) as net_spent')
+                    'b.total as total_trip_bookings',
+                    DB::raw('COALESCE(pb.total, 0) as total_package_bookings'),
+                    DB::raw('COALESCE(paid.total, 0) as total_paid'),
+                    DB::raw('COALESCE(refunded.total, 0) as total_refunded'),
+                    DB::raw('(COALESCE(paid.total, 0) - COALESCE(refunded.total, 0)) as net_spent')
                 )
                 ->when($search, function ($query, $search) {
                     return $query->where('u.name', 'like', '%' . $search . '%');
                 })
                 ->where('role', 'users')
-                ->where("b.status", '=', BookingStatus::PAID)
                 ->orderBy('net_spent', 'desc')
-                ->groupBy('u.id', 'u.name')
                 ->paginate($perPage);
             if ($report->count() > 0) {
                 return ["status" => true, "data" => $report, "message" => "Report retrieved successfully"];
@@ -400,39 +421,30 @@ class ReportService
     {
         try {
             $perPage = 10;
-            // Fetch the monthly summary data
-            $report = DB::table('account_history')
+            $monthly = DB::table('account_history')
                 ->select(
-                    DB::raw('DATE_FORMAT(tran_date, "%M %Y") AS month'),
+                    DB::raw('DATE_FORMAT(tran_date, "%Y-%m-01") AS month_start'),
                     DB::raw('COUNT(*) AS tx_count'),
                     DB::raw('SUM(CASE WHEN transaction_type = "c" THEN amount ELSE 0 END) AS total_credit'),
                     DB::raw('SUM(CASE WHEN transaction_type = "d" THEN amount ELSE 0 END) AS total_debit')
                 )
-                ->groupBy(DB::raw('DATE_FORMAT(tran_date, "%Y-%m")'))
-                ->orderBy('tran_date')
+                ->groupBy('month_start');
+
+            // The database adds up all months, so page 2 continues where page 1 ended.
+            $report = DB::query()
+                ->fromSub($monthly, 'monthly')
+                ->select(
+                    DB::raw('DATE_FORMAT(month_start, "%M %Y") AS month'),
+                    'tx_count',
+                    'total_credit',
+                    'total_debit',
+                    DB::raw('SUM(total_credit - total_debit) OVER (ORDER BY month_start) - (total_credit - total_debit) AS opening_balance'),
+                    DB::raw('SUM(total_credit - total_debit) OVER (ORDER BY month_start) AS closing_balance')
+                )
+                ->orderBy('month_start')
                 ->paginate($perPage);
 
             if ($report) {
-                // Manually calculate the running balance
-                $runningBalance = 0;
-                foreach ($report as $index => $data) {
-                    // Calculate net change
-                    $netChange = $data->total_credit - $data->total_debit;
-
-                    // Opening balance is the previous balance (or 0 for the first month)
-                    $openingBalance = $index == 0 ? 0 : $runningBalance;
-
-                    // Closing balance (running balance)
-                    $closingBalance = $runningBalance + $netChange;
-
-                    // Store the results back to the report
-                    $data->opening_balance = $openingBalance;
-                    $data->closing_balance = $closingBalance;
-
-                    // Update running balance for the next month
-                    $runningBalance = $closingBalance;
-                }
-
                 return [
                     "status" => true,
                     "data" => $report,
@@ -874,12 +886,7 @@ class ReportService
                 ->groupBy('status')
                 ->get()
                 ->map(function ($item) {
-                    $statusMap = [
-                        '0' => 'Pending',
-                        '1' => 'Resolved',
-                        '2' => 'Declined'
-                    ];
-                    $item->status_label = $statusMap[$item->status] ?? 'Unknown';
+                    $item->status_label = TicketStatus::labels()[$item->status] ?? 'Unknown';
                     return $item;
                 });
 
@@ -1072,7 +1079,7 @@ class ReportService
             ->select(
                 'generate_by as user_id',
                 DB::raw('COUNT(id) as total_tickets'),
-                DB::raw("SUM(CASE WHEN status NOT IN ('closed', 'resolved', '0') THEN 1 ELSE 0 END) as open_tickets")
+                DB::raw("SUM(CASE WHEN status <> '" . TicketStatus::DECLINE . "' THEN 1 ELSE 0 END) as open_tickets")
             )
             ->groupBy('generate_by');
 
@@ -1726,19 +1733,27 @@ class ReportService
     public function guidePerformanceVsCost()
     {
         try {
+            $bookings = $this->guideService->guideAssignments()
+                ->join('package_bookings as pb', 'pb.package_id', '=', 'packages.id')
+                ->where('pb.payment_status', '!=', 'cancelled')
+                ->select('guides.user_id', DB::raw('COUNT(pb.id) as total'), DB::raw('SUM(pb.total_cost) as revenue'))
+                ->groupBy('guides.user_id');
+
+            $costs = DB::table('trip_package_costings')
+                ->select('guide_id', DB::raw('SUM(cost_amount) as total'))
+                ->groupBy('guide_id');
+
             $report = DB::table('guides as g')
-                ->join('users as u', 'g.user_id', '=', u.id)
-                ->leftJoin('guide_packages as gp', 'g.id', '=', 'gp.guide_id')
-                ->leftJoin('package_bookings as pb', 'gp.package_id', '=', 'pb.package_id')
-                ->leftJoin('trip_package_costings as tpc', 'g.id', '=', 'tpc.guide_id')
+                ->join('users as u', 'g.user_id', '=', 'u.id')
+                ->leftJoinSub($bookings, 'b', 'b.user_id', '=', 'u.id')
+                ->leftJoinSub($costs, 'c', 'c.guide_id', '=', 'u.id')
                 ->select(
                     'u.name as guide_name',
-                    DB::raw('COUNT(DISTINCT pb.id) as total_bookings_handled'),
-                    DB::raw('COALESCE(SUM(pb.total_cost), 0) as revenue_generated'),
-                    DB::raw('COALESCE(SUM(tpc.cost_amount), 0) as total_cost_to_company'),
-                    DB::raw('(COALESCE(SUM(pb.total_cost), 0) - COALESCE(SUM(tpc.cost_amount), 0)) as net_contribution')
+                    DB::raw('COALESCE(b.total, 0) as total_bookings_handled'),
+                    DB::raw('COALESCE(b.revenue, 0) as revenue_generated'),
+                    DB::raw('COALESCE(c.total, 0) as total_cost_to_company'),
+                    DB::raw('(COALESCE(b.revenue, 0) - COALESCE(c.total, 0)) as net_contribution')
                 )
-                ->groupBy('g.id', 'u.name')
                 ->orderByDesc('net_contribution')
                 ->get();
 

@@ -4,6 +4,7 @@ namespace App\Console;
 
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
+use Illuminate\Support\Facades\DB;
 
 class Kernel extends ConsoleKernel
 {
@@ -39,12 +40,14 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule)
     {
-            $schedule->command('report:financial_year')->everyMinute();
+            $schedule->command('bookings:release-unpaid')->everyFiveMinutes();
+            $schedule->command('report:financial_year')->daily();
             $schedule->command('trip:inactiveTrips')->everyFourMinutes();
             $schedule->command('room-prices:update-next-term')->daily();
             $schedule->command('report:generate-daily-balance-pdf')->daily();
-
-        // $schedule->command('report:financial_year')->everyMinute();
+            $schedule->call(function () {
+                DB::table('query_logs')->where('created_at', '<', now()->subDays(7))->delete();
+            })->daily();
     }
 
     /**

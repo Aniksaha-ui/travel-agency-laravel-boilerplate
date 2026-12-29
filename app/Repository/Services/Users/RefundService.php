@@ -23,9 +23,10 @@ class RefundService
             Log::info("RefundService user id: " . $userId);
             $refunds = DB::table('refunds')
                 ->join('bookings', 'refunds.booking_id', '=', 'bookings.id')
-                ->join('trips', 'bookings.trip_id', '=', 'trips.id')
-                ->where('user_id', $userId)
-                ->get();
+                ->leftJoin('trips', 'bookings.trip_id', '=', 'trips.id') // hotel and visa refunds have no trip
+                ->where('bookings.user_id', $userId)
+                ->orderByDesc('refunds.id')
+                ->get(['refunds.*', 'bookings.booking_type', 'trips.trip_name', 'trips.price', 'trips.departure_time', 'trips.image']);
             return ["status" => true, "data" => $refunds];
         } catch (Exception $ex) {
             Log::alert("RefundService" . $ex->getMessage());

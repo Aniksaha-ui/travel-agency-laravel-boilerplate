@@ -2,8 +2,12 @@
 
 namespace App\Http\Controllers\User\trip;
 
+use App\Constants\BookingStatus;
+use App\Constants\BookingType;
+use App\Constants\TripStatus;
 use App\Http\Controllers\Controller;
 use App\Repository\Services\Packages\PackageService;
+use App\Repository\Services\Users\BookingService;
 use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -14,10 +18,14 @@ use Str;
 class PackageController extends Controller
 {
     private $packageService;
-    public function __construct(PackageService $packageService)
+    private $bookingService;
+
+    public function __construct(PackageService $packageService, BookingService $bookingService)
     {
         $this->packageService = $packageService;
+        $this->bookingService = $bookingService;
     }
+
     public function getPackages()
     {
         try {
@@ -51,7 +59,12 @@ class PackageController extends Controller
         $validator = Validator::make($request->all(), [
             'package_id' => 'required|exists:packages,id',
             'adults' => 'required|integer|min:1',
-            'children' => 'required|integer|min:0'
+            'children' => 'required|integer|min:0',
+            'paymentinfo.amount' => 'required|numeric',
+            'paymentinfo.payment_method' => 'required|in:card,bkash,nagad',
+            'paymentinfo.bkash' => 'nullable|string|max:50|required_if:paymentinfo.payment_method,bkash',
+            'paymentinfo.nagad' => 'nullable|string|max:50|required_if:paymentinfo.payment_method,nagad',
+            'paymentinfo.card' => 'nullable|string|max:50|required_if:paymentinfo.payment_method,card',
         ]);
 
         if ($validator->fails()) {
@@ -65,9 +78,57 @@ class PackageController extends Controller
             $trip = DB::table('trips')->where('id', $package->trip_id)->first();
             $paymentInfo = $request->input('paymentinfo');
 
+            if (!$trip || $trip->is_active != TripStatus::ACTIVE) {
+                DB::rollBack();
+                return $this->failedResponse('This package is not available now!', 422);
+            }
 
+            $totalCost = round(($pricing->adult_price * $request->adults) + ($pricing->child_price * $request->children), 2);
 
-            $totalCost = ($pricing->adult_price * $request->adults) + ($pricing->child_price * $request->children);
+            if (abs($totalCost - $paymentInfo['amount']) >= 0.01) {
+                DB::rollBack();
+                return $this->failedResponse('The price has changed. Please refresh the page and try again.', 422);
+            }
+
+            // Reserve seats first: when the bus is full, nothing else may be saved.
+            $seatInformation = [];
+            if ($package->includes_bus == 1) {
+                $totalSeatsNeeded = $request->adults + $request->children;
+
+                $seatInformation = DB::table('seat_availablities')
+                    ->where('trip_id', $trip->id)
+                    ->where('is_available', 1)
+                    ->whereNotIn('seat_id', $this->bookingService->soldSeats($trip->id))
+                    ->limit($totalSeatsNeeded)
+                    ->lockForUpdate()
+                    ->pluck('seat_id')
+                    ->all();
+
+                if (count($seatInformation) < $totalSeatsNeeded || !$this->bookingService->takeSeats($trip->id, $seatInformation)) {
+                    DB::rollBack();
+                    return $this->failedResponse('Not enough seats available', 400);
+                }
+            }
+
+            $lastBookingId = DB::table('bookings')->insertGetId([
+                'user_id' => $request->user()->id,
+                'trip_id' => $trip->id,
+                'package_id' => $package->id,
+                'seat_ids' => implode(',', $seatInformation),
+                'status' => BookingStatus::PAID,
+                'booking_type' => BookingType::PACKAGE,
+                'created_at' => now(),
+                'updated_at' => now()
+            ]);
+
+            foreach ($seatInformation as $seatId) {
+                DB::table('booking_seats')->insert([
+                    'booking_id' => $lastBookingId,
+                    'seat_id' => $seatId,
+                    'created_at' => now(),
+                    'updated_at' => now()
+                ]);
+            }
 
             // 1. Insert into package_bookings
             $bookingId = DB::table('package_bookings')->insertGetId([
@@ -77,7 +138,8 @@ class PackageController extends Controller
                 'total_adult' => $request->adults,
                 'total_child' => $request->children,
                 'total_cost' => $totalCost,
-                'payment_status' => 'pending',
+                'booking_id' => $lastBookingId,
+                'payment_status' => 'paid',
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
@@ -101,71 +163,9 @@ class PackageController extends Controller
                 ]);
             }
 
-            // 3. If includes bus, reserve seats
-            if ($package->includes_bus == 1) {
-                $totalSeatsNeeded = $request->adults + $request->children;
-
-                $availableSeats = DB::table('seat_availablities')
-                    ->where('trip_id', $trip->id)
-                    ->where('is_available', 1)
-                    ->limit($totalSeatsNeeded)
-                    ->pluck('seat_id');
-
-                if ($availableSeats->count() < $totalSeatsNeeded) {
-                    DB::rollBack();
-                    return $this->failedResponse('Not enough seats available', 400);
-                }
-                $seatInformation = [];
-                foreach ($availableSeats as $seatId) {
-                    $seatInformation[] = $seatId;
-                }
-
-
-                $lastBookingId = DB::table('bookings')->insertGetId([
-                    'user_id' => $request->user()->id,
-                    'trip_id' => $trip->id,
-                    'package_id' => $package->id,
-                    'seat_ids' => implode(',', $seatInformation),
-                    'status' => 'paid',
-                    'booking_type' => 'package',
-                    'created_at' => now(),
-                    'updated_at' => now()
-                ]);
-
-
-                $updateBookingId = DB::table('package_bookings')->where('id', $bookingId)->update(['booking_id' => $lastBookingId]);
-
-                foreach ($seatInformation as $seatId) {
-                    DB::table('booking_seats')->insert([
-                        'booking_id' => $lastBookingId,
-                        'seat_id' => $seatId,
-                        'created_at' => now(),
-                        'updated_at' => now()
-                    ]);
-                }
-
-                Log::info("trip_id" . $trip->id . " seat_id " . implode(',', $seatInformation));
-
-                DB::table('seat_availablities')->whereIn('seat_id', $seatInformation)->where('trip_id', $trip->id)->update(['is_available' => 0]);
-            } else {
-                $lastBookingId = DB::table('bookings')->insertGetId([
-                    'user_id' => $request->user()->id,
-                    'trip_id' => $trip->id,
-                    'seat_ids' => '',
-                    'status' => 'paid',
-                    'booking_type' => 'package',
-                    'created_at' => now(),
-                    'updated_at' => now()
-                ]);
-            }
-
-
-
-
-
             $lastPaymentId = DB::table('payments')->insertGetId([
                 "booking_id" => $lastBookingId,
-                "amount" => $paymentInfo['amount'],
+                "amount" => $totalCost,
                 "payment_method" => $paymentInfo['payment_method'],
                 "bkash" => $paymentInfo['bkash'] ?? null,
                 "nagad" => $paymentInfo['nagad'] ?? null,
@@ -186,18 +186,7 @@ class PackageController extends Controller
             ]);
 
 
-            DB::table('company_accounts')->where('type', $paymentInfo['payment_method'])->increment('amount', $paymentInfo['amount']);
-            DB::table('account_history')->insert([
-                'user_id' => $request->user()->id,
-                'user_account_type' => $paymentInfo['payment_method'],
-                'user_account_no' => $paymentInfo['payment_method'] == 'card' ? $paymentInfo['card'] : ($paymentInfo['payment_method'] == 'nagad' ? $paymentInfo['nagad'] : $paymentInfo['bkash']),
-                'getaway' => $paymentInfo['payment_method'],
-                'amount' => $paymentInfo['amount'],
-                'com_account_no' => DB::table('company_accounts')->where('type', $paymentInfo['payment_method'])->value('account_number'),
-                'transaction_reference' => $transactionRef,
-                'purpose' => 'booking',
-                'tran_date' => now(),
-            ]);
+            $this->bookingService->creditCompanyAccount($request->user()->id, ['amount' => $totalCost] + $paymentInfo, $transactionRef, 'booking');
 
             DB::commit();
 

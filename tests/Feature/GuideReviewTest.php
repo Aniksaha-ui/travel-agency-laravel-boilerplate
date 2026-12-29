@@ -25,6 +25,8 @@ class GuideReviewTest extends TestCase
         DB::statement('CREATE TEMPORARY TABLE guide_performances (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT, guide_id INT, package_id INT, booking_id INT UNIQUE, visa_application_id INT UNIQUE, rating DECIMAL(3,2), feedback TEXT, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL)');
         DB::statement('CREATE TEMPORARY TABLE bookings (id INT, user_id INT, package_id VARCHAR(20), trip_id INT, status VARCHAR(20))');
         DB::statement('CREATE TEMPORARY TABLE visa_applications (id INT, user_id INT, assigned_to INT, status VARCHAR(20))');
+        DB::statement('CREATE TEMPORARY TABLE test_user_notification_bell LIKE user_notification_bell');
+        DB::statement('ALTER TABLE test_user_notification_bell RENAME TO user_notification_bell');
 
         DB::table('users')->insert([
             ['id' => 2, 'name' => 'Rima', 'role' => 'guide'],
@@ -120,6 +122,10 @@ class GuideReviewTest extends TestCase
         $this->postJson('/api/my-guide-review/visa_application/1', ['rating' => 4])->assertStatus(200);
         $this->getJson('/api/my-guide-review/booking/1')->assertJsonPath('data.feedback', 'Kind');
         $this->assertSame(2, DB::table('guide_performances')->count());
+        $this->assertSame(
+            [7 => 'You received 5/5 for your package.', 2 => 'You received 4/5 for your visa service.'],
+            DB::table('user_notification_bell')->pluck('content', 'user_id')->all()
+        );
 
         $this->signIn('guide', 2);
         $this->postJson('/api/guide/myFeedBackByPackage')->assertJsonPath('data.total', 1)->assertJsonPath('data.data.0.rating', '4.00');

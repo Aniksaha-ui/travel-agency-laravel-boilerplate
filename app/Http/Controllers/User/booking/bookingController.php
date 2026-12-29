@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\User\booking;
 
-use App\Constants\ApiResponseStatus;
 use App\Constants\BookingStatus;
 use App\Constants\BookingType;
 use App\Constants\PaymentForOnline;
@@ -16,9 +15,8 @@ use Illuminate\Support\Facades\Validator;
 use DB;
 use Exception;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
-
 
 class bookingController extends Controller
 {
@@ -33,9 +31,6 @@ class bookingController extends Controller
 
     public function tripBooking(Request $request)
     {
-
-        
-
         // Validate the request
         $validator = Validator::make($request->all(), [
             'seatinfo' => 'required|array|min:1',
@@ -54,50 +49,59 @@ class bookingController extends Controller
             return $this->failedResponse('Validation failed', 422, $validator->errors());
         }
 
+        $seatInfo = $request->input('seatinfo');
+        $seatIds = array_values(array_unique(array_column($seatInfo, 'seat_id')));
+        $tripId = $seatInfo[0]['trip_id'];
+        $paymentInfo = $request->input('paymentinfo');
+
+        if (count(array_unique(array_column($seatInfo, 'trip_id'))) > 1) {
+            return $this->failedResponse('All seats must belong to the same trip.', 422);
+        }
+
         try {
-            DB::beginTransaction(); 
-            $isOnlinePayment = DB::table('payment_method_config')->where('payment_for',PaymentForOnline::TRIP)->value('online_payment');
+            $trip = DB::table('trips')->where('id', $tripId)->where('is_active', TripStatus::ACTIVE)->first();
 
-            $seatInfo = $request->input('seatinfo');
-            $seatIds = array_column($seatInfo, "seat_id");
-            $tripId = $seatInfo[0]['trip_id']; 
-            $paymentInfo = $request->input('paymentinfo');
-
-            $tripActive = DB::table('trips')->where('id',$tripId)->where('is_active',TripStatus::ACTIVE)->first();
-
-            if(!$tripActive){
+            if (!$trip) {
                 return $this->failedResponse('Trip is not available now!', 422);
             }
 
-            // Check if any of the requested seats are already booked
-            $existingSeats = DB::table('booking_seats')
-                ->join('bookings', 'booking_seats.booking_id', '=', 'bookings.id')
-                ->whereIn('seat_id', $seatIds)
-                ->where('bookings.status', "!=",BookingStatus::PENDING)
-                ->where('trip_id', $tripId)
-                ->exists();
+            $amount = round(count($seatIds) * $trip->price, 2);
 
-            if ($existingSeats) {
+            if (abs($amount - $paymentInfo['amount']) >= 0.01) {
+                return $this->failedResponse('The price has changed. Please refresh the page and try again.', 422);
+            }
+
+            $isOnlinePayment = DB::table('payment_method_config')->where('payment_for', PaymentForOnline::TRIP)->value('online_payment') == 1;
+
+            DB::beginTransaction();
+
+            if (!$this->bookingService->takeSeats($tripId, $seatIds)) {
+                DB::rollBack();
                 return $this->failedResponse('One or more selected seats are already booked.', 422);
             }
 
-            // Insert into bookings table
-            $lastBookingId = DB::table('bookings')->insertGetId([
+            $bookingId = DB::table('bookings')->insertGetId([
                 "user_id" => $request->user()->id,
                 "trip_id" => $tripId,
                 "seat_ids" => implode(",", $seatIds),
-                "status" => $isOnlinePayment == 1 ? "pending" : "paid",
+                "status" => $isOnlinePayment ? BookingStatus::PENDING : BookingStatus::PAID,
                 'booking_type' => BookingType::TRIP,
                 "created_at" => now(),
                 "updated_at" => now()
             ]);
 
-           
+            DB::table('booking_seats')->insert(array_map(function ($seatId) use ($bookingId) {
+                return [
+                    'booking_id' => $bookingId,
+                    'seat_id' => $seatId,
+                    'created_at' => now(),
+                    'updated_at' => now()
+                ];
+            }, $seatIds));
 
-            // Insert into payments table
-            $lastPaymentId = DB::table('payments')->insertGetId([
-                "booking_id" => $lastBookingId,
-                "amount" => $paymentInfo['amount'],
+            $paymentId = DB::table('payments')->insertGetId([
+                "booking_id" => $bookingId,
+                "amount" => $amount,
                 "payment_method" => $paymentInfo['payment_method'],
                 "bkash" => $paymentInfo['bkash'] ?? null,
                 "nagad" => $paymentInfo['nagad'] ?? null,
@@ -106,124 +110,65 @@ class bookingController extends Controller
                 "updated_at" => now()
             ]);
 
-            // Generate a unique transaction reference
             $transactionRef = strtoupper(Str::random(10));
 
-            // Insert into transactions table
-            $transactionRef =DB::table('transactions')->insertGetId([
-                "payment_id" => $lastPaymentId,
+            $transactionId = DB::table('transactions')->insertGetId([
+                "payment_id" => $paymentId,
                 "transaction_reference" => $transactionRef,
                 "created_at" => now(),
                 "updated_at" => now()
             ]);
 
-           if(isset($isOnlinePayment) && $isOnlinePayment==1){
-                Log::info("online payment is enabled");
-                $post_data = [
-                        'store_id' => env('STORE_ID'),
-                        'store_passwd' => env('STORE_PASSWORD'),
-                        'total_amount' => $paymentInfo['amount'],
-                        'currency' => 'BDT',
-                        'tran_id' => $transactionRef,
-                        'success_url' => route('payment.success'),
-                        'fail_url' => route('payment.fail'),
-                        'cancel_url' => route('payment.cancel'),
-                        'emi_option' => 0,
-                        'cus_name' => Auth::user()->name,
-                        'cus_email' => Auth::user()->email,
-                        'cus_add1' => "Dhaka,Bangladesh",
-                        'cus_city' => 'Dhaka',
-                        'cus_state' => '7800',
-                        'cus_postcode' =>  '7800',
-                        'cus_country' => 'Bangladesh',
-                        'cus_phone' => "01628781323",
-                        'shipping_method' => 'NO',
-                        'product_name' => 'Ticket Booking Id #' . $lastBookingId,
-                        'product_category' => 'Education',
-                        'product_profile' => 'general',
-                        'value_a' => $lastBookingId, // Custom field to track order
-                        'value_b' => json_encode($request->all()),
-                    ];
-                    
-                Log::info("init request".json_encode($post_data));
-
-                $initPayment = $this->sslPayment->initSSLTransaction($post_data);
-
-                if(isset($initPayment) && $initPayment['status'] == 'success'){
-                    $msg = "Last time trip booking information" . "Payment Id: ". $lastPaymentId . ".Transaction Reference: " .$transactionRef ;
-                    Log::info($msg);
-                    DB::commit();   
-                    return $this->successResponse([
-                            "redirected_url" => $initPayment['url'],
-                            'booking_id' => $lastBookingId,
-                            'trip_id' => $tripId,
-                            'seats' => $seatInfo,
-                            'payment_id' => $lastPaymentId,
-                            'transaction_reference' => $transactionRef
-                        ], 'Booking successfully created!', 201);
-                } 
-           }
-
-
-        #if online payment is not enabled
-
-           // Prepare data for booking_seats table
-            $bookingSeats = [];
-            foreach ($seatInfo as $seat) {
-                $bookingSeats[] = [
-                    'booking_id' => $lastBookingId,
-                    'seat_id' => $seat['seat_id'],
-                    'created_at' => now(),
-                    'updated_at' => now()
-                ];
+            if (!$isOnlinePayment) {
+                $this->bookingService->creditCompanyAccount($request->user()->id, ['amount' => $amount] + $paymentInfo, $transactionRef, 'booking');
             }
 
-            // Bulk insert into booking_seats table
-            DB::table('booking_seats')->insert($bookingSeats);
-
-
-
-           DB::table('seat_availablities')
-                ->where('trip_id', $tripId)
-                ->whereIn('seat_id', $seatIds)
-                ->update(['is_available' => 0]);
-       
-            DB::table('company_accounts')->where('type', $paymentInfo['payment_method'])->increment('amount', $paymentInfo['amount']);
-            DB::table('account_history')->insert([
-                'user_id' => $request->user()->id,
-                'user_account_type' => $paymentInfo['payment_method'],
-                'user_account_no' => $paymentInfo['payment_method'] == 'card'
-                    ? $paymentInfo['card']
-                    : ($paymentInfo['payment_method'] == 'nagad'
-                        ? $paymentInfo['nagad']
-                        : $paymentInfo['bkash']),
-                'getaway' => $paymentInfo['payment_method'],
-                'amount' => $paymentInfo['amount'],
-                'com_account_no' => DB::table('company_accounts')->where('type', $paymentInfo['payment_method'])->value('account_number'),
-                'transaction_reference' => $transactionRef,
-                'purpose' => 'booking',
-                'tran_date' => now(),
-            ]);
-
-            $msg = "Last time trip booking information" . "Payment Id: ". $lastPaymentId . ".Transaction Reference: " .$transactionRef ;
-            Log::info($msg);
+            // Commit before calling the gateway, so a slow gateway does not keep the tables locked.
             DB::commit();
 
-            return $this->successResponse([
-                    'booking_id' => $lastBookingId,
-                    'trip_id' => $tripId,
-                    'seats' => $seatInfo,
-                    'payment_id' => $lastPaymentId,
-                    'transaction_reference' => $transactionRef
-                ], 'Booking successfully created!', 201);
+            $response = [
+                'booking_id' => $bookingId,
+                'trip_id' => $tripId,
+                'seats' => $seatInfo,
+                'payment_id' => $paymentId,
+                'transaction_reference' => $transactionRef
+            ];
 
+            if ($isOnlinePayment) {
+                $initPayment = $this->sslPayment->initSSLTransaction([
+                    'total_amount' => $amount,
+                    'currency' => 'BDT',
+                    'tran_id' => $transactionId,
+                    'success_url' => route('payment.success'),
+                    'ipn_url' => route('payment.success'),
+                    // Signed, so nobody can cancel other people's bookings by guessing ids.
+                    'fail_url' => URL::signedRoute('payment.fail', ['booking' => $bookingId]),
+                    'cancel_url' => URL::signedRoute('payment.cancel', ['booking' => $bookingId]),
+                    'emi_option' => 0,
+                    'cus_name' => Auth::user()->name,
+                    'cus_email' => Auth::user()->email,
+                    'cus_add1' => "Dhaka,Bangladesh",
+                    'cus_city' => 'Dhaka',
+                    'cus_state' => '7800',
+                    'cus_postcode' =>  '7800',
+                    'cus_country' => 'Bangladesh',
+                    'cus_phone' => "01628781323",
+                    'shipping_method' => 'NO',
+                    'product_name' => 'Ticket Booking Id #' . $bookingId,
+                    'product_category' => 'Education',
+                    'product_profile' => 'general',
+                ]);
 
-            DB::rollBack();
-            return $this->failedResponse('Booking successfully created!', 422);
+                if ($initPayment['status'] !== 'success') {
+                    Log::error('Payment gateway failed: ' . $initPayment['message']);
+                    $this->bookingService->cancel(DB::table('bookings')->find($bookingId));
+                    return $this->failedResponse('Online payment is not available right now. Please try again.', 502);
+                }
 
+                $response['redirected_url'] = $initPayment['url'];
+            }
 
-
-       
+            return $this->successResponse($response, 'Booking successfully created!', 201);
         } catch (\Exception $e) {
             DB::rollBack(); // Rollback transaction on error
             Log::error('Trip booking failed: ' . $e->getMessage());
@@ -258,203 +203,61 @@ class bookingController extends Controller
     }
 
 
-    public function cancleBooking()
+    public function cancleBooking(Request $request)
     {
         try {
-            $bookingId = request()->input('id');
-
-            // Fetch booking and seat info in one query
-            $bookingInformation = DB::table('bookings')
-                ->where('id', $bookingId)
-                ->select('seat_ids', 'status')
+            $booking = DB::table('bookings')
+                ->where('id', $request->input('id'))
+                ->where('user_id', $request->user()->id)
                 ->first();
 
-            if (!$bookingInformation) {
+            if (!$booking) {
                 return $this->failedResponse('Booking not found.', 404);
             }
 
-            $seatIds = explode(',', $bookingInformation->seat_ids);
+            if ($booking->status === BookingStatus::CANCELLED || !$this->bookingService->cancel($booking)) {
+                return $this->failedResponse('This booking is already cancelled.', 422);
+            }
 
-            DB::beginTransaction();
+            return $this->successResponse([], 'Booking cancelled successfully.');
+        } catch (Exception $ex) {
+            Log::error('Error during cancellation: ' . $ex->getMessage());
+            return $this->failedResponse('Failed to cancel booking.');
+        }
+    }
 
-            try {
-                // Update booking status to 'cancle booking'
-                DB::table('bookings')
-                    ->where('id', $bookingId)
-                    ->update(['status' => 'cancelled']); // Fix the typo ('cancle' -> 'cancelled')
+    public function successPayment(Request $request)
+    {
+        try {
+            $verified = $this->sslPayment->verifyPayment($request->input('val_id'));
 
-                // Delete booking seats
-                DB::table('booking_seats')
-                    ->whereIn('seat_id', $seatIds)
-                    ->where('booking_id', $bookingId)
-                    ->delete();
-
-                // Update seat availability
-                DB::table('seat_availablities')
-                    ->whereIn('seat_id', $seatIds)
-                    ->update(['is_available' => 1]);
-
-                // Refund the payment
-                $paymentAmount = DB::table('payments')->where('booking_id', $bookingId)->value('amount');
-                DB::table('refunds')->insert([
-                    'booking_id' => $bookingId,
-                    'amount' => $paymentAmount,
-                    'reason' => 'Booking cancelled',
-                    'status' => 'pending'
-                ]);
-
-                DB::commit();
-
-                return $this->successResponse([], 'Booking cancelled successfully.');
-            } catch (Exception $ex) {
-                DB::rollBack();
-                Log::error('Error during cancellation: ' . $ex->getMessage());
-                return $this->failedResponse('Failed to cancel booking.');
+            if ($verified) {
+                $this->bookingService->confirmPayment($verified);
             }
         } catch (Exception $ex) {
-            Log::error('Error fetching booking details: ' . $ex->getMessage());
-            return $this->failedResponse('Error processing cancellation request.');
-        }
-    }
-
-    public function successPayment(Request $request){
-       try {
-
-            
-            $tran_id = $request->tran_id;
-
-            $verifyURL = env('IS_SANDBOX')
-                ? "https://dev-securepay.sslcommerz.com/validator/api/validationserverAPI.php"
-                : "https://dev-securepay.sslcommerz.com/validator/api/validationserverAPI.php";
-
-
-
-            $verifyResponse = Http::get($verifyURL, [
-                'val_id' => $request->val_id,
-                'store_id' => env('STORE_ID'),
-                'store_passwd' => env('STORE_PASSWORD'),
-                'v' => 1,
-                'format' => 'json'
-            ]);
-
-            $verifyData = $verifyResponse->json();
-            // dd($verifyData);
-
-
-
-            if ($verifyData['status'] === 'VALID' || $verifyData['status'] === 'VALIDATED') {
-
-                //information from verify data 
-              $transactionInfo = [
-                                'val_id'               => $verifyData['val_id'] ?? null,
-                                'settled_amount'       => $verifyData['store_amount'] ?? 0,
-                                'customer_paid_amount' => $verifyData['amount'] ?? 0,
-                                'bank_transaction_id'  => $verifyData['bank_tran_id'] ?? null,
-                                'card_type'            => $verifyData['card_type'] ?? null,
-                                'card_brand'           => $verifyData['card_brand'] ?? null,
-                                'risk_title'           => $verifyData['risk_title'] ?? null,
-                                'settlement_status'    => $verifyData['settlement_status'] ?? null,
-                                'bank_approval_id'     => $verifyData['bank_approval_id'] ?? null,
-                                'customer_name'        => $verifyData['cus_name'] ?? null,
-                                'customer_email'       => $verifyData['cus_email'] ?? null,
-                            ];
-                $transactionUpdate = DB::table('transactions')->where('id',$tran_id)->update($transactionInfo);
-
-                $bookingInfo =  json_decode($verifyData['value_b'],true);
-                $bookingId = $verifyData['tran_id'] ?? null;
-                // $userId = $verifyData['value_c'];
-
-                $booking_type = DB::table('bookings')->where('id',$bookingId)->value('booking_type');
-
-               
-                if($booking_type=="trip"){
-                  $response =  $this->tripBookingProcess($bookingId, $bookingInfo);
-                  if ($response) {
-                        $frontendUrl = env('FRONTEND_URL') . '/my-bookings';
-                        return redirect()->away($frontendUrl);
-                  }
-                }
-            }
-
-
-            
-
-    }catch(Exception $ex){
-        dd($ex->getMessage());
-    }
-    }
-
-
-    public function tripBookingProcess($bookingId,$bookingInfo){
-        
-        try{
-
-            #inputted information
-            $paymentInfo = $bookingInfo['paymentinfo'];
-            $seatInfo = $bookingInfo['seatinfo'];
-            $seatIds = array_column($seatInfo, "seat_id");
-            $tripId = $seatInfo[0]['trip_id']; 
-
-            #account information 
-            $accountInsertInformation = [
-                'user_id'                    => 1,
-                'user_account_type'          => $paymentInfo['payment_method'],
-                'user_account_no'            => $paymentInfo['payment_method'] == 'card' ? $paymentInfo['card']
-                                                : ($paymentInfo['payment_method'] == 'nagad'
-                                                    ? $paymentInfo['nagad']
-                                                    : $paymentInfo['bkash']),
-                'getaway'                   => $paymentInfo['payment_method'] ?? 'visa',
-                'amount'                     => $paymentInfo['amount'],
-                'com_account_no'             => DB::table('company_accounts')->where('type', $paymentInfo['payment_method'])->value('account_number'),
-                'transaction_reference'      => $bookingId,
-                'purpose'                    => 'Trip booking',
-                'tran_date'                  => now(),
-            ];
-
-            //add money to account
-            $accountAmountUpdate = DB::table('company_accounts')->where('type', $paymentInfo['payment_method'])->increment('amount', $paymentInfo['amount']);
-           
-         
-             //account history
-            $accountInfo = DB::table('account_history')->insert($accountInsertInformation);
-
-            $updateBookingPaymentStatus = DB::table('bookings')->where('id', $bookingId)->update(['status' => 'paid']);
-
-            
-            if ($updateBookingPaymentStatus) {
-                
-                $bookingSeats = [];
-                foreach ($seatInfo as $seat) {
-                    $bookingSeats[] = [
-                        'booking_id' => $bookingId,
-                        'seat_id' => $seat['seat_id'],
-                        'created_at' => now(),
-                        'updated_at' => now()
-                    ];
-                }
-
-                // Bulk insert into booking_seats table
-                $assignSeats = DB::table('booking_seats')->insert($bookingSeats);  
-
-                 // Update seat availability
-                $seatAvailabilityUpdate = DB::table('seat_availablities')
-                ->where('trip_id', $tripId)
-                ->whereIn('seat_id', $seatIds)
-                ->update(['is_available' => 0]);
-                 
-                return true;
-            }
-            return true;
-
-
-        }catch(Exception $ex){
-            dd($ex->getMessage());
-
+            Log::error('Payment callback failed: ' . $ex->getMessage());
         }
 
-
+        return $this->redirectToMyBookings();
     }
 
+    public function failedPayment(Request $request)
+    {
+        try {
+            $booking = $request->hasValidSignature() ? DB::table('bookings')->find($request->query('booking')) : null;
 
+            if ($booking && $booking->status === BookingStatus::PENDING) {
+                $this->bookingService->cancel($booking);
+            }
+        } catch (Exception $ex) {
+            Log::error('Failed payment callback: ' . $ex->getMessage());
+        }
 
+        return $this->redirectToMyBookings();
+    }
+
+    private function redirectToMyBookings()
+    {
+        return redirect()->away(rtrim(env('FRONTEND_URL'), '/') . '/my-bookings');
+    }
 }

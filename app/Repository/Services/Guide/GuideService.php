@@ -3,12 +3,15 @@
 namespace App\Repository\Services\Guide;
 
 use App\Constants\BookingStatus;
+use App\Constants\NotificationType;
 use App\Constants\VisaApplicationStatus;
 use App\Helpers\admin\FileManageHelper;
+use App\Repository\Services\Notification\NotificationService;
 use Exception;
 use Illuminate\Support\Facades\Log;
 use DB;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
@@ -17,6 +20,12 @@ class GuideService
 {
 
     protected $contact;
+    private $notificationService;
+
+    public function __construct(NotificationService $notificationService)
+    {
+        $this->notificationService = $notificationService;
+    }
 
     /**
      * Get all contacts.
@@ -56,7 +65,7 @@ class GuideService
             $userInformation = [
                 'name' => $data['name'],
                 'email' => $data['email'],
-                'password' => md5("123456"),
+                'password' => Hash::make($data['password']),
                 'role' => 'guide'
             ];
 
@@ -67,7 +76,7 @@ class GuideService
             }
             $guideInformation = [
                 'user_id' => $userId,
-                'bio' => $data['bio'],
+                'bio' => $data['bio'] ?? '',
                 'phone' => $data['phone']
             ];
             $guideInformation = DB::table('guides')->insertGetId($guideInformation);
@@ -82,6 +91,7 @@ class GuideService
         } catch (Exception $ex) {
             DB::rollBack();
             Log::alert("guideService store function error:" . $ex->getMessage());
+            return ["status" => false, "data" => [], "message" => "Guide not created"];
         }
     }
 
@@ -115,13 +125,15 @@ class GuideService
                 'email' => $data['email']
 
             ];
-            Log::info("user_id" . json_encode($data['user_id']));
+            if (!empty($data['password'])) {
+                $userInformation['password'] = Hash::make($data['password']);
+            }
 
             $userId = DB::table('users')->where('id', $data['user_id'])->update($userInformation);
             Log::info("Update" . json_encode($userId));
 
             $guideInformation = [
-                'bio' => $data['bio'],
+                'bio' => $data['bio'] ?? '',
                 'phone' => $data['phone']
             ];
 
@@ -139,6 +151,7 @@ class GuideService
         } catch (Exception $ex) {
             DB::rollBack();
             Log::alert("guideService update function error:" . $ex->getMessage());
+            return ["status" => false, "data" => [], "message" => "Guide not updated"];
         }
     }
 
@@ -154,7 +167,7 @@ class GuideService
      * Packages joined to their guide. guide_packages.guide_id holds users.id in
      * newer rows but guides.id in older ones, so users.id wins when both match.
      */
-    private function guideAssignments()
+    public function guideAssignments()
     {
         $guideUserIds = DB::table('guides')->pluck('user_id');
 
@@ -188,6 +201,7 @@ class GuideService
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
+            $this->reportReview($assignment->user_id, $assignment->package_id, $data['rating']);
 
             return ["status" => true, "data" => [], "message" => "Guide review created successfully"];
         } catch (Exception $ex) {
@@ -278,13 +292,31 @@ class GuideService
                 'updated_at' => now(),
             ]);
 
-            return $added
-                ? ["status" => true, "data" => [], "message" => "Thank you for your review"]
-                : ["status" => false, "data" => [], "message" => "You have already reviewed this guide"];
+            if (!$added) {
+                return ["status" => false, "data" => [], "message" => "You have already reviewed this guide"];
+            }
+
+            $this->reportReview($guide->guide_id, $guide->package_id, $data['rating']);
+
+            return ["status" => true, "data" => [], "message" => "Thank you for your review"];
         } catch (Exception $ex) {
             Log::error("guideService storeCustomerReview" . $ex->getMessage());
             return ["status" => false, "data" => [], "message" => "Internal server error"];
         }
+    }
+
+    /**
+     * @param int|null $packageId null for a visa review
+     */
+    private function reportReview($guideId, $packageId, $rating)
+    {
+        $this->notificationService->send(
+            $guideId,
+            NotificationType::REVIEW,
+            'New review',
+            "You received {$rating}/5 for your " . ($packageId ? 'package.' : 'visa service.'),
+            $packageId
+        );
     }
 
     public function getGuidePerformance($page, $search = null)
@@ -444,6 +476,7 @@ class GuideService
 
     public function costingByPackage($data)
     {
+        DB::beginTransaction();
         try {
 
             $documentLink = '';
@@ -454,17 +487,18 @@ class GuideService
             $costing = DB::table('trip_package_costings')->insert([
                 'trip_id' => $tripId,
                 'package_id' => $data['package_id'],
-                'guide_id' => $data['guide_id'],
+                'guide_id' => Auth::id(),
                 'cost_type' => $data['cost_type'],
                 'cost_amount' => $data['cost_amount'],
-                'description' => $data['description'],
+                'description' => $data['description'] ?? null,
                 'attachment' => $documentLink,
                 'created_at' => now(),
             ]);
 
             $transactionRef = strtoupper(Str::random(10));
+            DB::table('company_accounts')->where('type', 'card')->decrement('amount', $data['cost_amount']);
             DB::table('account_history')->insert([
-                'user_id' => $data['guide_id'],
+                'user_id' => Auth::id(),
                 'user_account_type' => 'card',
                 'user_account_no' => '01628781323',
                 'getaway' => 'card',
@@ -475,15 +509,29 @@ class GuideService
                 'purpose' => 'package costing',
                 'tran_date' => now(),
             ]);
+            $this->reportCost('Guide cost submitted', $data);
+            DB::commit();
             if ($costing) {
                 return ["status" => true, "data" => [], "message" => "Costing created successfully"];
             } else {
                 return ["status" => false, "data" => [], "message" => "Costing not created"];
             }
         } catch (Exception $ex) {
+            DB::rollBack();
             Log::info("guideService costingByPackage" . $ex->getMessage());
             return ["status" => false, "data" => [], "message" => "Internal server error"];
         }
+    }
+
+    private function reportCost($title, $data)
+    {
+        $package = DB::table('packages')->where('id', $data['package_id'])->value('name');
+
+        $this->notificationService->sendToAdmins(
+            NotificationType::GUIDE_COST,
+            $title,
+            Auth::user()->name . ': BDT ' . number_format($data['cost_amount'], 2) . " ({$data['cost_type']}) for {$package}."
+        );
     }
 
     public function updatePackageCosting($data)
@@ -491,19 +539,14 @@ class GuideService
         try {
 
             DB::beginTransaction();
-            $packageInformation = [];
-            $documentLink = '';
-            if (request()->hasFile('attachment')) {
-                $documentLink = FileManageHelper::uploadFile('travel', request()->file('attachment'));
-                $packageInformation['attachment'] = $documentLink;
-            }
-
-
             $packageInformation = [
                 'cost_type' => $data['cost_type'],
                 'cost_amount' => $data['cost_amount'],
-                'description' => $data['description'],
+                'description' => $data['description'] ?? null,
             ];
+            if (request()->hasFile('attachment')) {
+                $packageInformation['attachment'] = FileManageHelper::uploadFile('travel', request()->file('attachment'));
+            }
 
             $PackageCostingUpdate = DB::table('trip_package_costings')
                 ->where('guide_id', Auth::id())
@@ -512,6 +555,7 @@ class GuideService
                 ->update($packageInformation);
 
             if ($PackageCostingUpdate) {
+                $this->reportCost('Guide cost updated', $data);
                 DB::commit();
                 return ["status" => true, "data" => [], "message" => "Costing updated successfully"];
             } else {
@@ -521,6 +565,7 @@ class GuideService
         } catch (Exception $ex) {
             DB::rollBack();
             Log::alert("updatePackageCosting function error:" . $ex->getMessage());
+            return ["status" => false, "data" => [], "message" => "Costing not updated"];
         }
     }
 
@@ -528,7 +573,7 @@ class GuideService
     {
         try {
 
-            $costingInformation = DB::table('trip_package_costings')->where('id', $id)->get();
+            $costingInformation = DB::table('trip_package_costings')->where('id', $id)->where('guide_id', Auth::id())->get();
 
             if (!isset($costingInformation)) {
                 return ["status" => false, "data" => [], "message" => "Cost details not found"];

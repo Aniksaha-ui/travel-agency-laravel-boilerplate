@@ -2,7 +2,9 @@
 
 namespace App\Repository\Services\Refund;
 
+use App\Constants\NotificationType;
 use App\Repository\Interfaces\CommonInterface;
+use App\Repository\Services\Notification\NotificationService;
 use App\route;
 use Exception;
 use Illuminate\Support\Facades\Auth;
@@ -13,6 +15,12 @@ class RefundService
 {
 
     protected $contact;
+    private $notificationService;
+
+    public function __construct(NotificationService $notificationService)
+    {
+        $this->notificationService = $notificationService;
+    }
 
     /**
      * Get all contacts.
@@ -25,8 +33,10 @@ class RefundService
             $perPage = 10;
             $refunds = DB::table('refunds')
                 ->join('bookings', 'refunds.booking_id', '=', 'bookings.id')
-                ->join('trips', 'bookings.trip_id', '=', 'trips.id')
-                ->where('trips.trip_name', 'like', '%' . $search . '%')
+                ->leftJoin('trips', 'bookings.trip_id', '=', 'trips.id') // hotel and visa refunds have no trip
+                ->when($search, function ($query, $search) {
+                    return $query->where('trips.trip_name', 'like', '%' . $search . '%');
+                })
                 ->select('refunds.*', 'trips.trip_name', 'bookings.seat_ids', 'bookings.created_at as booking_date')
                 ->orderBy('id','desc')
                 ->paginate($perPage, ['refunds.*'], 'page', $page);
@@ -53,6 +63,7 @@ class RefundService
             ->join('payments', 'payments.booking_id', '=', 'bookings.id')
             ->select(
                 'refunds.*',
+                'bookings.user_id',
                 'payments.payment_method',
                 'payments.card',
                 'payments.bkash',
@@ -62,6 +73,7 @@ class RefundService
             ->first();
 
         if (!$refundInfo) {
+            DB::rollBack();
             return array(
                 "status" => false,
                 "data" => array(),
@@ -69,54 +81,44 @@ class RefundService
             );
         }
 
-        // Determine user account number (PHP < 8 compatible)
-        if ($refundInfo->payment_method === 'card') {
-            $userAccountNo = $refundInfo->card;
-        } elseif ($refundInfo->payment_method === 'bkash') {
-            $userAccountNo = $refundInfo->bkash;
-        } elseif ($refundInfo->payment_method === 'nagad') {
-            $userAccountNo = $refundInfo->nagad;
-        } else {
-            $userAccountNo = $refundInfo->card;
+        // Only a pending refund changes here, so a second click cannot pay it out again.
+        $disbursed = DB::table('refunds')
+            ->where('id', $refundInfo->id)
+            ->where('status', 'pending')
+            ->update(array('status' => 'disbursed', 'updated_at' => now()));
+
+        if (!$disbursed) {
+            DB::rollBack();
+            return array(
+                "status" => false,
+                "data" => array(),
+                "message" => "This refund is already disbursed"
+            );
         }
 
-        $accountHistoryUpdateData = array(
+        $method = $refundInfo->payment_method;
+
+        DB::table('company_accounts')->where('type', $method)->decrement('amount', $refundInfo->amount);
+
+        DB::table('account_history')->insert(array(
             'user_id' => Auth::id(),
-            'user_account_type' => $refundInfo->payment_method,
-            'user_account_no' => $userAccountNo,
-            'getaway' => $refundInfo->payment_method,
+            'user_account_type' => $method,
+            'user_account_no' => $refundInfo->{$method} ?? null,
+            'getaway' => $method,
             'amount' => $refundInfo->amount,
-            'com_account_no' => '01628781323',
+            'com_account_no' => DB::table('company_accounts')->where('type', $method)->value('account_number'),
             'transaction_reference' => rand(9998889, 15000000),
             'transaction_type' => 'd',
             'purpose' => 'Refund Disbursement',
-            'tran_date' => date('Y-m-d H:i:s'),
+            'tran_date' => now(),
+        ));
+
+        $this->notificationService->send(
+            $refundInfo->user_id,
+            NotificationType::REFUND,
+            'Refund paid',
+            'Your refund of BDT ' . number_format($refundInfo->amount, 2) . " for booking #{$refundInfo->booking_id} has been paid out."
         );
-
-        $accountHistory = DB::table('account_history')
-            ->insert($accountHistoryUpdateData);
-
-        if (!$accountHistory) {
-            DB::rollBack();
-            return array(
-                "status" => false,
-                "data" => array(),
-                "message" => "Refund disbursement failed"
-            );
-        }
-
-        $response = DB::table('refunds')
-            ->where('id', $data['refund_id'])
-            ->update(array('status' => 'disbursed'));
-
-        if (!$response) {
-            DB::rollBack();
-            return array(
-                "status" => false,
-                "data" => array(),
-                "message" => "Refund status update failed"
-            );
-        }
 
         DB::commit();
 

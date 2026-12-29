@@ -390,6 +390,18 @@ class VisaApplicationController extends Controller
         }
     }
 
+    public function paymentSuccess(Request $request)
+    {
+        return redirect()->away($this->visaApplicationService->handlePaymentSuccess($request->input('val_id')));
+    }
+
+    public function paymentFailed(Request $request, $paymentStatus)
+    {
+        $applicationId = $request->hasValidSignature() ? $request->query('application') : null;
+
+        return redirect()->away($this->visaApplicationService->handlePaymentFailure($applicationId, $paymentStatus));
+    }
+
     public function myApplications(Request $request)
     {
         try {

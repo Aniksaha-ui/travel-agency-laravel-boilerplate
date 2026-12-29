@@ -2,8 +2,8 @@
 
 namespace App\Repository\Services\Users;
 
-use App\Repository\Interfaces\CommonInterface;
-use App\route;
+use App\Constants\BookingStatus;
+use Carbon\CarbonPeriod;
 use Exception;
 use Illuminate\Support\Facades\Log;
 use DB;
@@ -14,7 +14,12 @@ use Illuminate\Support\Str;
 class HotelService
 {
 
-    protected $contact;
+    private $bookingService;
+
+    public function __construct(BookingService $bookingService)
+    {
+        $this->bookingService = $bookingService;
+    }
 
     /**
      * Get all hotel.
@@ -38,7 +43,12 @@ class HotelService
                     return $query->where('hotels.country', 'like', '%' . $country . '%');
                 })
                 ->when($guests, function ($query) use ($guests) {
-                    return $query->where('hotel_rooms.max_occupancy', '>=', $guests);
+                    return $query->whereExists(function ($rooms) use ($guests) {
+                        $rooms->selectRaw('1')
+                            ->from('hotel_rooms')
+                            ->whereColumn('hotel_rooms.hotel_id', 'hotels.id')
+                            ->where('hotel_rooms.max_occupancy', '>=', $guests);
+                    });
                 })
                 ->get();
 
@@ -67,13 +77,14 @@ class HotelService
                 ];
             }
 
-            $roomExist = DB::table('hotel_rooms')
+            // The lock makes two customers who want the last room wait for each other.
+            $room = DB::table('hotel_rooms')
                 ->where('id', $data['hotel_room_id'])
                 ->where('hotel_id', $data['hotel_id'])
-                ->exists();
+                ->lockForUpdate()
+                ->first();
 
-
-            if (!$roomExist) {
+            if (!$room) {
                 DB::rollBack();
                 return [
                     'status' => false,
@@ -81,16 +92,21 @@ class HotelService
                     'message' => 'Room not exist',
                 ];
             }
-            $alreadyBooked = DB::table('hotel_bookings')
-                ->where('hotel_id', $data['hotel_id'])
-                ->where('hotel_room_id', $data['hotel_room_id'])
-                ->where(function ($query) use ($data) {
-                    $query->whereBetween('check_in_date', [$data['check_in_date'], $data['check_out_date']])
-                        ->orWhereBetween('check_out_date', [$data['check_in_date'], $data['check_out_date']]);
-                })
-                ->exists();
 
-            if ($alreadyBooked) {
+            $totalCost = $this->totalCost($room->id, $data['check_in_date'], $data['check_out_date']);
+
+            if ($totalCost === null || abs($totalCost - $data['total_cost']) >= 0.01) {
+                DB::rollBack();
+                return [
+                    'status' => false,
+                    'data' => [],
+                    'message' => $totalCost === null
+                        ? 'This room has no price for the selected dates'
+                        : 'The price has changed. Please refresh the page and try again.',
+                ];
+            }
+
+            if (!$this->hasFreeRoom($room, $data['check_in_date'], $data['check_out_date'])) {
                 DB::rollBack();
                 return [
                     'status' => false,
@@ -106,10 +122,12 @@ class HotelService
                 'check_in_date' => $data['check_in_date'],
                 'check_out_date' => $data['check_out_date'],
                 'total_persons' => $data['total_persons'],
-                'total_cost' => $data['total_cost'],
+                'total_cost' => $totalCost,
                 'booking_type' => 'direct',
                 'payment_status' => 'paid',
                 'booking_status' => 'confirmed',
+                'created_at' => now(),
+                'updated_at' => now(),
             ];
 
             $hotelBookings = DB::table('hotel_bookings')->insertGetId($bookingInformation);
@@ -124,65 +142,35 @@ class HotelService
                 $hotelCheckin = DB::table('checkins')->insert($payloadForHotelCheckin);
                 $bookingInformation = [
                     'hotel_booking_id' => $hotelBookings,
-                    'status' => 'paid',
+                    'status' => BookingStatus::PAID,
                     'user_id' => $userId,
-                    'booking_type' => 'hotel booking'
+                    'booking_type' => 'hotel booking', // the customer site compares with this text
+                    'created_at' => now(),
+                    'updated_at' => now(),
                 ];
                 $bookings = DB::table('bookings')->insertGetId($bookingInformation);
 
-                $paymentInformation = [
+                $payment = DB::table('payments')->insertGetId([
                     'booking_id' => $bookings,
-                    'amount' => $data['total_cost'],
+                    'amount' => $totalCost,
                     'payment_method' => $data['payment_method'],
+                    $data['payment_method'] => $data[$data['payment_method']],
                     'created_at' => now(),
                     'updated_at' => now(),
+                ]);
 
-                ];
+                $transactionRef = strtoupper(Str::random(10));
 
-                $accountHistoryInformation = [];
-
-                if ($data['payment_method'] == 'card') {
-                    $paymentInformation['card'] = $data['card'];
-                    $accountHistoryInformation['user_account_no'] = $data['card'];
-                }
-                if ($data['payment_method'] == 'bkash') {
-                    $paymentInformation['bkash'] = $data['bkash'];
-                    $accountHistoryInformation['user_account_no'] = $data['bkash'];
-                }
-                if ($data['payment_method'] == 'nagad') {
-                    $paymentInformation['nagad'] = $data['nagad'];
-                    $accountHistoryInformation['user_account_no'] = $data['nagad'];
-                }
-
-                $payment = DB::table('payments')->insertGetId($paymentInformation);
-                $transactionInfo = [
+                DB::table('transactions')->insert([
                     'payment_id' => $payment,
-                    'transaction_reference' => Str::uuid(),
+                    'transaction_reference' => $transactionRef,
                     'created_at' => now(),
                     'updated_at' => now()
-                ];
+                ]);
 
-                $transaction = DB::table('transactions')->insert($transactionInfo);
+                $this->bookingService->creditCompanyAccount($userId, ['amount' => $totalCost] + $data, $transactionRef, 'hotel booking');
 
-                $accountHistoryInformation = [
-                    'user_id' => $userId,
-                    'user_account_type' => $data['payment_method'],
-                    'getaway' => $data['payment_method'],
-                    'amount' => $data['total_cost'],
-                    'com_account_no' => DB::table('company_accounts')->where('type', $data['payment_method'])->value('account_number'),
-                    'transaction_reference' => Str::uuid(),
-                    'transaction_type' => 'c',
-                    'purpose' => 'hotel booking',
-                    'tran_date' => now(),
-                    'user_account_no' => $accountHistoryInformation['user_account_no'] ?? null
-                ];
-
-                ## Account History
-                $accountHistory = DB::table('account_history')->insert($accountHistoryInformation);
-                $accountAmountIncrease = DB::table('company_accounts')->where('type', $paymentInformation['payment_method'])->increment('amount', $paymentInformation['amount']);
-
-
-                if ($hotelBookings && $hotelCheckin && $bookings && $accountHistory && $payment) {
+                if ($hotelCheckin && $bookings && $payment) {
                     DB::commit();
                     return [
                         'status' => true,
@@ -210,6 +198,45 @@ class HotelService
             Log::alert("Error in HotelService(users) hotelBookings Functions" . $ex->getMessage());
             return ['status' => false, 'data' => [], 'message' => 'Internal Server Error'];
         }
+    }
+
+    private function hasFreeRoom($room, $checkIn, $checkOut)
+    {
+        $bookings = DB::table('hotel_bookings')
+            ->where('hotel_room_id', $room->id)
+            ->where('booking_status', '!=', 'cancelled')
+            ->where('check_in_date', '<', $checkOut)
+            ->where('check_out_date', '>', $checkIn)
+            ->get(['check_in_date', 'check_out_date']);
+
+        // Count per night. The check-out day is free for the next guest.
+        foreach (CarbonPeriod::create($checkIn, $checkOut)->excludeEndDate() as $night) {
+            $date = $night->toDateString();
+            if ($bookings->where('check_in_date', '<=', $date)->where('check_out_date', '>', $date)->count() >= $room->total_rooms) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The same sum as on the hotel page of the customer site, which also charges the check-out day.
+     */
+    private function totalCost($roomId, $checkIn, $checkOut)
+    {
+        $prices = DB::table('room_prices')->where('hotel_room_id', $roomId)->orderBy('season_start')->get();
+        $total = 0;
+
+        foreach (CarbonPeriod::create($checkIn, $checkOut) as $day) {
+            $price = $prices->where('season_start', '<=', $day->toDateString())->where('season_end', '>=', $day->toDateString())->first();
+            if (!$price) {
+                return null;
+            }
+            $total += $price->price_per_night;
+        }
+
+        return round($total, 2);
     }
 
     public function hotelCheckinStatusUpdate($hotel_booking_id, $status)

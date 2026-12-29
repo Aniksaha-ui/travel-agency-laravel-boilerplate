@@ -2,7 +2,7 @@
 
 namespace App\Repository\Services\Tickets;
 
-use App\Constants\NotificationStatus;
+use App\Constants\NotificationType;
 use App\Constants\TicketStatus;
 use App\Helpers\admin\FileManageHelper;
 use App\Repository\Services\Notification\NotificationService;
@@ -46,15 +46,6 @@ class TicketsService
                 return ["status" => false, "message" => "Ticket not found"];
             }
 
-            $notificationData =[
-                'title' => 'Ticket Status Updated',
-                'content' => 'Your ticket ' . $ticket->title . ' status has been updated to ' . TicketStatus::labels()[$statusInfo],
-                'user_id' => $ticket->generate_by,
-                'schedule_start' => now(),
-                'schedule_end' => now()->addDays(30),
-                'status' => NotificationStatus::ACTIVE,
-            ];
-
             $updateData = [
                 'status' => $statusInfo,
                 'resloved_status' =>  $resolvedStatus,
@@ -63,8 +54,12 @@ class TicketsService
             ];
 
             DB::table('tickets')->where('id', $ticketId)->update($updateData);
-            $notification = $this->notificationService->Notification($notificationData);
-            Log::info("Ticket Notification status: " . json_encode($notification));
+            $this->notificationService->send(
+                $ticket->generate_by,
+                NotificationType::TICKET,
+                'Ticket Status Updated',
+                'Your ticket ' . $ticket->title . ' status has been updated to ' . TicketStatus::labels()[$statusInfo]
+            );
 
             return ["status" => true, "message" => "Ticket status updated successfully"];
         } catch (Exception $ex) {

@@ -7,6 +7,7 @@ use App\Helpers\admin\FileManageHelper;
 use App\Repository\Interfaces\CommonInterface;
 use App\Repository\Services\Vehicles\VehicleService;
 use App\route;
+use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Facades\Log;
 use DB;
@@ -37,9 +38,10 @@ class TripService implements CommonInterface
             $availableSeats = DB::table('trips')
                 ->join('vehicles', 'trips.vehicle_id', '=', 'vehicles.id')
                 ->join('routes', 'trips.route_id', '=', 'routes.id')
-                ->where('is_active', 1)
-                ->orWhere('trip_name', 'like', '%' . $search . '%')
-                ->orWhere('price', 'like', '%' . $search . '%')
+                ->where(function ($query) use ($search) {
+                    $query->where('trip_name', 'like', '%' . $search . '%')
+                        ->orWhere('price', 'like', '%' . $search . '%');
+                })
                 ->orderBy('id','desc')
                 ->paginate($perPage, ['trips.id', 'trip_name', 'departure_time', 'arrival_time', 'price', 'vehicle_name', 'route_name', 'is_active'], 'page', $page);
 
@@ -73,27 +75,8 @@ class TripService implements CommonInterface
                 'is_active' => 1,
             ];
 
-
-
-      
-            $alreadyBooked = DB::table('trips')
-                ->where('vehicle_id', $request['vehicle_id'])
-                ->where(function ($query) use ($request) {
-                    $query->where(function ($q) use ($request) {
-                        $q->where('departure_time', $request['departure_time'])
-                            ->where('departure_at', $request['departure_at'])
-                            ->orWhereBetween('departure_at', [strtotime($request['departure_time']), strtotime($request['arrival_time'])]);
-                    })
-                        ->orWhere(function ($q) use ($request) {
-                            $q->where('arrival_time', $request['arrival_time'])
-                                ->where('arrival_at', $request['arrival_at'])
-                                ->orWhereBetween('arrival_at', [strtotime($request['departure_time']), strtotime($request['arrival_time'])]);
-                        });
-                })
-                ->first();
-
-
-            if ($alreadyBooked) {
+            if ($this->vehicleIsBusy($request)) {
+                DB::rollBack();
                 return ['isExecute' => false, 'message' => 'This Vehicle Is Already Booked For Given Trip Dates and Time. Please change the trip date or time'];
             }
 
@@ -145,6 +128,32 @@ class TripService implements CommonInterface
     }
 
 
+
+    /**
+     * trips keeps the date in departure_time/arrival_time and the clock time as text in departure_at/arrival_at.
+     */
+    private function vehicleIsBusy($newTrip)
+    {
+        $moment = function ($date, $clock) {
+            return Carbon::parse(Carbon::parse($date)->toDateString() . ' ' . $clock);
+        };
+        $start = $moment($newTrip['departure_time'], $newTrip['departure_at']);
+        $end = $moment($newTrip['arrival_time'], $newTrip['arrival_at']);
+
+        return DB::table('trips')
+            ->where('vehicle_id', $newTrip['vehicle_id'])
+            ->whereDate('departure_time', '<=', $end->toDateString())
+            ->whereDate('arrival_time', '>=', $start->toDateString())
+            // Inactive before its departure date means an admin cancelled it.
+            ->where(function ($query) {
+                $query->where('is_active', TripStatus::ACTIVE)->orWhere('departure_time', '<', now());
+            })
+            ->get()
+            ->contains(function ($trip) use ($moment, $start, $end) {
+                return $moment($trip->departure_time, $trip->departure_at)->lt($end)
+                    && $moment($trip->arrival_time, $trip->arrival_at)->gt($start);
+            });
+    }
 
     public function update($request, $id)
     {
@@ -225,10 +234,10 @@ class TripService implements CommonInterface
                 $query->where('trip_name', 'like', '%' . $data['trip_name'] . '%');
             }
             if (isset($data['start_date']) && $data['start_date']) {
-                $query->where('departure_time', '<=', $data['start_date']);
+                $query->whereDate('departure_time', '>=', $data['start_date']);
             }
             if (isset($data['end_date']) && $data['end_date']) {
-                $query->where('arrival_time', '>=', $data['end_date']);
+                $query->whereDate('arrival_time', '<=', $data['end_date']);
             }
 
             $query->where('status', TripStatus::ACTIVE);
@@ -259,7 +268,7 @@ class TripService implements CommonInterface
             if (!$trip) {
                 return ["status" => false, "message" => "Trip not found"];
             }
-            $inactiveTrip = DB::table('trips')->where('id', $tripId)->update(['is_active' => TripStatus::INACTIVE]);
+            $inactiveTrip = DB::table('trips')->where('id', $tripId)->update(['is_active' => TripStatus::INACTIVE, 'status' => TripStatus::INACTIVE]);
             if ($inactiveTrip) {
                 return ["status" => true, "message" => "Trip Inactive successfully"];
             } else {

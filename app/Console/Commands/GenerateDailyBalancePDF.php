@@ -59,12 +59,10 @@ class GenerateDailyBalancePDF extends Command
         }
 
         // Catch-up mode: Check for missing reports in the specified year or current year
-        $year = $yearArg ?? Carbon::now()->year;
-        
-        // If checking current year, check up to the current month
-        // If checking a past year, check all 12 months
-        $isCurrentYear = ($year == Carbon::now()->year);
-        $limitMonth = $isCurrentYear ? Carbon::now()->month : 12;
+        // Only finished months: a report is made once, so a running month would stay incomplete.
+        $lastMonth = Carbon::now()->subMonthNoOverflow();
+        $year = $yearArg ?? $lastMonth->year;
+        $limitMonth = $year < $lastMonth->year ? 12 : ($year == $lastMonth->year ? $lastMonth->month : 0);
 
         if ($limitMonth < 1) {
             $this->info("No months to check.");
@@ -109,7 +107,7 @@ class GenerateDailyBalancePDF extends Command
 
         try {
             // Fetch raw data from the database
-            $rawReportData = $this->reportService->getDailyBalanceReportData($month, $year)->get();
+            $rawReportData = $this->reportService->getDailyBalanceReportData($startDate->toDateString(), $startDate->copy()->endOfMonth()->toDateString())->get();
             $dataByDate = $rawReportData->keyBy('date');
 
             $fullReportData = collect();

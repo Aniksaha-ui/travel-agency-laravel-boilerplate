@@ -8,6 +8,7 @@ use App\Repository\Services\Users\HotelService as UsersHotelService;
 use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 
 class hotelController extends Controller
 {
@@ -49,6 +50,27 @@ class hotelController extends Controller
     public function hotelBookings(Request $request)
     {
         try {
+            $validator = Validator::make($request->all(), [
+                'hotel_id' => 'required|integer',
+                'hotel_room_id' => 'required|integer',
+                'check_in_date' => 'required|date_format:Y-m-d|after_or_equal:today',
+                'check_out_date' => 'required|date_format:Y-m-d|after:check_in_date',
+                'total_persons' => 'required|integer|min:1',
+                'total_cost' => 'required|numeric',
+                'payment_method' => 'required|in:card,bkash,nagad',
+                'bkash' => 'nullable|string|max:50|required_if:payment_method,bkash',
+                'nagad' => 'nullable|string|max:50|required_if:payment_method,nagad',
+                'card' => 'nullable|string|max:50|required_if:payment_method,card',
+            ]);
+
+            if ($validator->fails()) {
+                return response()->json([
+                    'isExecute' => false,
+                    'data' => [],
+                    'message' => $validator->errors()->first(),
+                ], 200);
+            }
+
             $response = $this->hotelService->hotelBookings($request->all());
             if ($response['status'] == true) {
                 return response()->json([

@@ -2,7 +2,9 @@
 
 namespace App\Repository\Services\Ticket;
 
+use App\Constants\NotificationType;
 use App\Helpers\admin\FileManageHelper;
+use App\Repository\Services\Notification\NotificationService;
 use Exception;
 use Illuminate\Support\Facades\Log;
 use DB;
@@ -10,49 +12,41 @@ use Illuminate\Support\Facades\Auth;
 
 class TicketService
 {
+    private $notificationService;
+
+    public function __construct(NotificationService $notificationService)
+    {
+        $this->notificationService = $notificationService;
+    }
+
     public function store($ticketData)
     {
-        DB::beginTransaction();
-
         try {
-            if (request()->hasFile('attachment')) {
-                $documentLink = FileManageHelper::uploadFile('tickets', $ticketData['attachment']);
-                $ticketData['attachment'] = $documentLink;
-            } else {
-                $ticketData['attachment'] = '';
-            }
+            DB::table('tickets')->insert([
+                'title' => $ticketData['title'],
+                'description' => $ticketData['description'],
+                'remarks' => $ticketData['remarks'] ?? '',
+                'attachment' => isset($ticketData['attachment']) ? FileManageHelper::uploadFile('tickets', $ticketData['attachment']) : '',
+                'generate_by' => Auth::id(),
+                'created_at' => now(),
+            ]);
 
-            $ticketData['created_at'] = now();
-            $ticketData['generate_by'] = Auth::id();
-            $ticketInsert = DB::table('tickets')->insert($ticketData);
+            $this->notificationService->sendToAdmins(NotificationType::TICKET, 'New support ticket', Auth::user()->name . ': ' . $ticketData['title']);
 
-            if($ticketInsert){
-
-                DB::commit();
-                return [
-                    'isExecute' => true,
-                    'message' => 'Ticket created successfully.',
-                    'data'=> []
-                ];
-            }else {
-                    return [
-                    'isExecute' => true,
-                    'data'=> [],
-                    'message' => 'Ticket can not created successfully.'
-                ];
-            }
-
-        } catch (Exception $e) {
-            Log::info("error in TicketService : store function" .$e->getMessage());
-            DB::rollBack();
             return [
-                'status' => false,
-                'message' => 'Failed to create ticket: ' . $e->getMessage()
+                'isExecute' => true,
+                'message' => 'Ticket created successfully.',
+                'data' => []
+            ];
+        } catch (Exception $e) {
+            Log::error("error in TicketService : store function" . $e->getMessage());
+            return [
+                'isExecute' => false,
+                'message' => 'Failed to create ticket',
+                'data' => []
             ];
         }
     }
-
-
 
     public function myTickets()
     {

@@ -42,40 +42,26 @@ class FinancialYear extends Command
      */
     public function handle()
     {
-        Log::info('Financial Year Report Command executed at ' . now());
-
         try {
             $financialYear = $this->getFinancialYear();
-            $alreadyExist = $this->alreadyExist($financialYear);
-            if ($alreadyExist) {
-                Log::info('Already generated Financial Report');
-                return 0;
-            }
 
-            $insertedInformation = [
-                'fy_start' => $financialYear['fy_start'],
-                'fy_end' => $financialYear['fy_end'],
+            // The row is refreshed every day until the year is over.
+            DB::table('fy_report')->updateOrInsert($financialYear, [
                 'payment_amount' => $this->totalPayment($financialYear),
                 'refund' => $this->totalRefund($financialYear),
                 'costing' => $this->totalCosting($financialYear)
-            ];
-            $inserted_fy_report = DB::table('fy_report')->insert($insertedInformation);
-            if ($inserted_fy_report) {
-                Log::info('Financial Report generated successfully. Insert result: ' . json_encode($insertedInformation));
-            } else {
-                Log::error('Financial Report could not be generated.');
-            }
+            ]);
         } catch (Exception $ex) {
-            Log::error($ex->getMessage());
+            Log::error('Financial Report could not be generated: ' . $ex->getMessage());
+            return 1;
         }
         return 0;
     }
 
-
-
     function getFinancialYear()
     {
-        $today = Carbon::today();
+        // The job runs just after midnight, so on 1 July it completes the year that ended on 30 June.
+        $today = Carbon::yesterday();
         $year = $today->year;
 
         // Financial year starts on July 1st
@@ -95,55 +81,28 @@ class FinancialYear extends Command
 
     function totalPayment($financialYear)
     {
-        try{
-             $paymentAmount = DB::table('payments')
+        return $this->inYear(DB::table('payments'), 'payments.created_at', $financialYear)
             ->join('bookings', 'payments.booking_id', '=', 'bookings.id')
             ->where('bookings.status', '=', BookingStatus::PAID)
-            ->whereBetween('payments.created_at', [$financialYear['fy_start'], $financialYear['fy_end']])
             ->sum('amount');
-
-        return $paymentAmount;    
-        }catch(Exception $ex){
-            Log::error("Error in totalPayment".$ex->getMessage());
-        }
-       
     }
-
 
     function totalRefund($financialYear)
     {
-        try{
-        $refundAmount = DB::table('refunds')
-            ->whereBetween('created_at', [$financialYear['fy_start'], $financialYear['fy_end']])
+        return $this->inYear(DB::table('refunds'), 'created_at', $financialYear)
             ->where('status', 'disbursed')
             ->sum('amount');
-        return $refundAmount;
-        }catch(Exception $ex){
-            Log::error("Error in totalRefund".$ex->getMessage());
-            
-        }
     }
 
     function totalCosting($financialYear)
     {
-        try{
-  $totalCosting = DB::table('trip_package_costings')
-            ->whereBetween('created_at', [$financialYear['fy_start'], $financialYear['fy_end']])
+        return $this->inYear(DB::table('trip_package_costings'), 'created_at', $financialYear)
             ->sum('cost_amount');
-            
-            return $totalCosting;
-        }catch(Exception $ex){
-            Log::error("Error in totalCosting".$ex->getMessage());  
-        }
-      
     }
 
-    function alreadyExist($financialYear)
+    private function inYear($query, $column, $financialYear)
     {
-        $isExist = DB::table('fy_report')
-            ->where('fy_start', $financialYear['fy_start'])
-            ->where('fy_end', $financialYear['fy_end'])
-            ->first();
-        return $isExist;
+        return $query->whereDate($column, '>=', $financialYear['fy_start'])
+            ->whereDate($column, '<=', $financialYear['fy_end']);
     }
 }
