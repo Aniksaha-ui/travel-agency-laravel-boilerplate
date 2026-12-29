@@ -9,6 +9,7 @@ class BookingType
     public const PACKAGE = "package";
     public const HOTEL = "hotel";
     public const VISA = "visa";
+    public const CAR = "car rental";
 
     public static function all(): array
     {
@@ -17,6 +18,7 @@ class BookingType
             self::PACKAGE,
             self::HOTEL,
             self::VISA,
+            self::CAR,
         ];
     }
 }

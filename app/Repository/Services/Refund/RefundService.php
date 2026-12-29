@@ -34,10 +34,12 @@ class RefundService
             $refunds = DB::table('refunds')
                 ->join('bookings', 'refunds.booking_id', '=', 'bookings.id')
                 ->leftJoin('trips', 'bookings.trip_id', '=', 'trips.id') // hotel and visa refunds have no trip
+                ->leftJoin('car_bookings', 'car_bookings.booking_id', '=', 'bookings.id')
+                ->leftJoin('cars', 'cars.id', '=', 'car_bookings.car_id')
                 ->when($search, function ($query, $search) {
-                    return $query->where('trips.trip_name', 'like', '%' . $search . '%');
+                    return $query->where(DB::raw('COALESCE(trips.trip_name, cars.name)'), 'like', '%' . $search . '%');
                 })
-                ->select('refunds.*', 'trips.trip_name', 'bookings.seat_ids', 'bookings.created_at as booking_date')
+                ->select('refunds.*', DB::raw('COALESCE(trips.trip_name, cars.name) as trip_name'), 'bookings.seat_ids', 'bookings.created_at as booking_date')
                 ->orderBy('id','desc')
                 ->paginate($perPage, ['refunds.*'], 'page', $page);
             if ($refunds->total() > 0) {

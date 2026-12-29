@@ -4,13 +4,18 @@ namespace App\Repository\Services\Users;
 
 use App\Constants\BookingStatus;
 use App\Constants\BookingType;
+use App\Constants\CarRentalStatus;
 use App\Constants\NotificationType;
 use App\Constants\VisaPaymentStatus;
 use App\Repository\Interfaces\CommonInterface;
 use App\Repository\Services\Notification\NotificationService;
+use App\Repository\Services\SSLPayment\SSLPaymentService;
 use App\route;
 use Exception;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Str;
 use DB;
 
 class BookingService implements CommonInterface
@@ -18,10 +23,12 @@ class BookingService implements CommonInterface
 
     protected $contact;
     private $notificationService;
+    private $sslPayment;
 
-    public function __construct(NotificationService $notificationService)
+    public function __construct(NotificationService $notificationService, SSLPaymentService $sslPayment)
     {
         $this->notificationService = $notificationService;
+        $this->sslPayment = $sslPayment;
     }
 
     /**
@@ -48,13 +55,19 @@ class BookingService implements CommonInterface
                 ->leftJoin('packages', 'bookings.package_id', '=', 'packages.id')
                 ->leftJoin('hotel_bookings', 'hotel_bookings.id', '=', 'bookings.hotel_booking_id')
                 ->leftJoin('hotels', 'hotels.id', '=', 'hotel_bookings.hotel_id')
+                ->leftJoin('car_bookings', 'car_bookings.booking_id', '=', 'bookings.id')
+                ->leftJoin('cars', 'cars.id', '=', 'car_bookings.car_id')
                 ->select(
                     'bookings.*',
                     'trips.trip_name',
                     'users.name',
                     'users.email',
                     'packages.name as package_name',
-                    'hotels.name as hotel_name'
+                    'hotels.name as hotel_name',
+                    'cars.name as car_name',
+                    'car_bookings.pickup_date',
+                    'car_bookings.return_date',
+                    'car_bookings.total_cost'
                 )
                 ->where("bookings.user_id", $userId)
                 ->orderBy('bookings.id','desc')
@@ -79,6 +92,8 @@ class BookingService implements CommonInterface
                 ->leftJoin('packages', 'packages.id', '=', 'bookings.package_id')
                 ->leftJoin('hotel_bookings', 'hotel_bookings.id', '=', 'bookings.hotel_booking_id')
                 ->leftJoin('hotels', 'hotel_bookings.hotel_id', '=', 'hotels.id')
+                ->leftJoin('car_bookings', 'car_bookings.booking_id', '=', 'bookings.id')
+                ->leftJoin('cars', 'cars.id', '=', 'car_bookings.car_id')
                 ->select(
                     'bookings.id as booking_id',
                     'bookings.status as booking_status',
@@ -101,6 +116,11 @@ class BookingService implements CommonInterface
                     'packages.name as package_name',
                     'payments.amount as total_payment_amount',
                     'hotels.name as hotel_name',
+                    'cars.name as car_name',
+                    'cars.registration_no as car_registration_no',
+                    'car_bookings.pickup_date',
+                    'car_bookings.return_date',
+                    'car_bookings.pickup_address',
                 )
                 ->where('bookings.id', $bookingId)
                 ->groupBy(
@@ -189,6 +209,9 @@ class BookingService implements CommonInterface
             if ($booking->booking_type === BookingType::VISA) {
                 DB::table('visa_applications')->where('booking_id', $booking->id)->update(['payment_status' => VisaPaymentStatus::CANCELLED]);
             }
+            if ($booking->booking_type === BookingType::CAR) {
+                DB::table('car_bookings')->where('booking_id', $booking->id)->update(['status' => CarRentalStatus::CANCELLED, 'updated_at' => now()]);
+            }
 
             if ($booking->status === BookingStatus::PAID) {
                 $this->queueRefund($booking->id, DB::table('payments')->where('booking_id', $booking->id)->value('amount'), 'Booking cancelled');
@@ -206,12 +229,12 @@ class BookingService implements CommonInterface
     }
 
     /**
-     * Cancel trip bookings that were never paid, so their seats can be sold again.
+     * Cancel trip and car bookings that were never paid, so the seats and cars can be booked again.
      */
     public function releaseUnpaid()
     {
         return DB::table('bookings')
-            ->where('booking_type', BookingType::TRIP)
+            ->whereIn('booking_type', [BookingType::TRIP, BookingType::CAR])
             ->where('status', BookingStatus::PENDING)
             ->where('created_at', '<', now()->subMinutes(30))
             // An older bug left a few paid bookings as pending. A person has to check those.
@@ -227,6 +250,96 @@ class BookingService implements CommonInterface
                 return $this->cancel($booking);
             })
             ->count();
+    }
+
+    /**
+     * A customer cannot get the money back for a car that is, or should be, already out.
+     */
+    public function rentalHasStarted($bookingId)
+    {
+        return DB::table('car_bookings')
+            ->where('booking_id', $bookingId)
+            ->where(function ($query) {
+                $query->where('pickup_date', '<=', today())->orWhereIn('status', [CarRentalStatus::PICKED_UP, CarRentalStatus::RETURNED]);
+            })
+            ->exists();
+    }
+
+    public function isOnlinePayment($paymentFor)
+    {
+        return DB::table('payment_method_config')->where('payment_for', $paymentFor)->value('online_payment') == 1;
+    }
+
+    /**
+     * Save the payment of a new booking. Without online payment the money counts as received right away.
+     */
+    public function storePayment($bookingId, $userId, $amount, array $paymentInfo, $isOnlinePayment, $purpose)
+    {
+        $paymentId = DB::table('payments')->insertGetId([
+            'booking_id' => $bookingId,
+            'amount' => $amount,
+            'payment_method' => $paymentInfo['payment_method'],
+            'bkash' => $paymentInfo['bkash'] ?? null,
+            'nagad' => $paymentInfo['nagad'] ?? null,
+            'card' => $paymentInfo['card'] ?? null,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $transactionRef = strtoupper(Str::random(10));
+
+        $transactionId = DB::table('transactions')->insertGetId([
+            'payment_id' => $paymentId,
+            'transaction_reference' => $transactionRef,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        if (!$isOnlinePayment) {
+            $this->creditCompanyAccount($userId, ['amount' => $amount] + $paymentInfo, $transactionRef, $purpose);
+        }
+
+        return ['payment_id' => $paymentId, 'transaction_id' => $transactionId, 'transaction_reference' => $transactionRef];
+    }
+
+    /**
+     * Call it after the booking is committed, so a slow gateway does not keep the tables locked.
+     *
+     * @return string|null the payment page, or null when the gateway failed and the booking is cancelled
+     */
+    public function openPaymentPage($bookingId, $transactionId, $amount)
+    {
+        $payment = $this->sslPayment->initSSLTransaction([
+            'total_amount' => $amount,
+            'currency' => 'BDT',
+            'tran_id' => $transactionId,
+            'success_url' => route('payment.success'),
+            'ipn_url' => route('payment.success'),
+            // Signed, so nobody can cancel other people's bookings by guessing ids.
+            'fail_url' => URL::signedRoute('payment.fail', ['booking' => $bookingId]),
+            'cancel_url' => URL::signedRoute('payment.cancel', ['booking' => $bookingId]),
+            'emi_option' => 0,
+            'cus_name' => Auth::user()->name,
+            'cus_email' => Auth::user()->email,
+            'cus_add1' => "Dhaka,Bangladesh",
+            'cus_city' => 'Dhaka',
+            'cus_state' => '7800',
+            'cus_postcode' =>  '7800',
+            'cus_country' => 'Bangladesh',
+            'cus_phone' => "01628781323",
+            'shipping_method' => 'NO',
+            'product_name' => 'Booking Id #' . $bookingId,
+            'product_category' => 'Education',
+            'product_profile' => 'general',
+        ]);
+
+        if ($payment['status'] !== 'success') {
+            Log::error('Payment gateway failed: ' . $payment['message']);
+            $this->cancel(DB::table('bookings')->find($bookingId));
+            return null;
+        }
+
+        return $payment['url'];
     }
 
     /**
@@ -272,7 +385,7 @@ class BookingService implements CommonInterface
                 $payment->user_id,
                 (array) $payment,
                 $payment->transaction_reference,
-                $payment->booking_type === BookingType::VISA ? 'visa application' : 'Trip booking'
+                [BookingType::VISA => 'visa application', BookingType::CAR => BookingType::CAR][$payment->booking_type] ?? 'Trip booking'
             );
 
             $paid = DB::table('bookings')

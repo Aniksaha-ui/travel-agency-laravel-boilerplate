@@ -14,9 +14,6 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use DB;
 use Exception;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\URL;
-use Illuminate\Support\Str;
 
 class bookingController extends Controller
 {
@@ -71,7 +68,7 @@ class bookingController extends Controller
                 return $this->failedResponse('The price has changed. Please refresh the page and try again.', 422);
             }
 
-            $isOnlinePayment = DB::table('payment_method_config')->where('payment_for', PaymentForOnline::TRIP)->value('online_payment') == 1;
+            $isOnlinePayment = $this->bookingService->isOnlinePayment(PaymentForOnline::TRIP);
 
             DB::beginTransaction();
 
@@ -99,73 +96,24 @@ class bookingController extends Controller
                 ];
             }, $seatIds));
 
-            $paymentId = DB::table('payments')->insertGetId([
-                "booking_id" => $bookingId,
-                "amount" => $amount,
-                "payment_method" => $paymentInfo['payment_method'],
-                "bkash" => $paymentInfo['bkash'] ?? null,
-                "nagad" => $paymentInfo['nagad'] ?? null,
-                "card" => $paymentInfo['card'] ?? null,
-                "created_at" => now(),
-                "updated_at" => now()
-            ]);
+            $payment = $this->bookingService->storePayment($bookingId, $request->user()->id, $amount, $paymentInfo, $isOnlinePayment, 'booking');
 
-            $transactionRef = strtoupper(Str::random(10));
-
-            $transactionId = DB::table('transactions')->insertGetId([
-                "payment_id" => $paymentId,
-                "transaction_reference" => $transactionRef,
-                "created_at" => now(),
-                "updated_at" => now()
-            ]);
-
-            if (!$isOnlinePayment) {
-                $this->bookingService->creditCompanyAccount($request->user()->id, ['amount' => $amount] + $paymentInfo, $transactionRef, 'booking');
-            }
-
-            // Commit before calling the gateway, so a slow gateway does not keep the tables locked.
             DB::commit();
 
             $response = [
                 'booking_id' => $bookingId,
                 'trip_id' => $tripId,
                 'seats' => $seatInfo,
-                'payment_id' => $paymentId,
-                'transaction_reference' => $transactionRef
+                'payment_id' => $payment['payment_id'],
+                'transaction_reference' => $payment['transaction_reference']
             ];
 
             if ($isOnlinePayment) {
-                $initPayment = $this->sslPayment->initSSLTransaction([
-                    'total_amount' => $amount,
-                    'currency' => 'BDT',
-                    'tran_id' => $transactionId,
-                    'success_url' => route('payment.success'),
-                    'ipn_url' => route('payment.success'),
-                    // Signed, so nobody can cancel other people's bookings by guessing ids.
-                    'fail_url' => URL::signedRoute('payment.fail', ['booking' => $bookingId]),
-                    'cancel_url' => URL::signedRoute('payment.cancel', ['booking' => $bookingId]),
-                    'emi_option' => 0,
-                    'cus_name' => Auth::user()->name,
-                    'cus_email' => Auth::user()->email,
-                    'cus_add1' => "Dhaka,Bangladesh",
-                    'cus_city' => 'Dhaka',
-                    'cus_state' => '7800',
-                    'cus_postcode' =>  '7800',
-                    'cus_country' => 'Bangladesh',
-                    'cus_phone' => "01628781323",
-                    'shipping_method' => 'NO',
-                    'product_name' => 'Ticket Booking Id #' . $bookingId,
-                    'product_category' => 'Education',
-                    'product_profile' => 'general',
-                ]);
+                $response['redirected_url'] = $this->bookingService->openPaymentPage($bookingId, $payment['transaction_id'], $amount);
 
-                if ($initPayment['status'] !== 'success') {
-                    Log::error('Payment gateway failed: ' . $initPayment['message']);
-                    $this->bookingService->cancel(DB::table('bookings')->find($bookingId));
+                if (!$response['redirected_url']) {
                     return $this->failedResponse('Online payment is not available right now. Please try again.', 502);
                 }
-
-                $response['redirected_url'] = $initPayment['url'];
             }
 
             return $this->successResponse($response, 'Booking successfully created!', 201);
@@ -213,6 +161,10 @@ class bookingController extends Controller
 
             if (!$booking) {
                 return $this->failedResponse('Booking not found.', 404);
+            }
+
+            if ($booking->status === BookingStatus::PAID && $booking->booking_type === BookingType::CAR && $this->bookingService->rentalHasStarted($booking->id)) {
+                return $this->failedResponse('This rental has already started. Please contact support.', 422);
             }
 
             if ($booking->status === BookingStatus::CANCELLED || !$this->bookingService->cancel($booking)) {

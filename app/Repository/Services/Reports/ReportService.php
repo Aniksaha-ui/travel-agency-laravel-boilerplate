@@ -603,9 +603,18 @@ class ReportService
                     DB::raw('SUM(total_cost) as total_amount')
                 );
 
+            $carQuery = DB::table('car_bookings')
+                ->join('bookings', 'bookings.id', '=', 'car_bookings.booking_id')
+                ->where('bookings.status', BookingStatus::PAID)
+                ->select(
+                    DB::raw("'Car Rental' as source"),
+                    DB::raw('SUM(car_bookings.total_cost) as total_amount')
+                );
+
             $report = $tripQuery
                 ->unionAll($packageQuery)
                 ->unionAll($hotelQuery)
+                ->unionAll($carQuery)
                 ->get();
 
             if ($report->count() > 0) {

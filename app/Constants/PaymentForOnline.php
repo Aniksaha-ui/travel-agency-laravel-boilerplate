@@ -9,5 +9,6 @@ class PaymentForOnline
     public const PACKAGE = "package";
     public const HOTEL = 'hotel';
     public const VISA = 'visa';
+    public const CAR = 'car';
 
 }

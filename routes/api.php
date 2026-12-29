@@ -187,6 +187,14 @@ Route::middleware(['auth:sanctum', 'admin', 'query.monitor'])->group(function ()
     Route::post('/hotel/update/checkin', 'User\hotel\hotelController@hotelCheckinStatusUpdate');
     Route::get('admin/hotel/bookings', 'Admin\hotel\hotelController@hotelBooking');
 
+    #Car rental api
+    Route::get('admin/cars', 'Admin\Car\CarController@index');
+    Route::post('admin/cars', 'Admin\Car\CarController@store');
+    Route::post('admin/cars/update/{id}', 'Admin\Car\CarController@update');
+    Route::delete('admin/cars/{id}', 'Admin\Car\CarController@destroy');
+    Route::get('admin/cars/bookings', 'Admin\Car\CarController@bookings');
+    Route::post('admin/cars/bookings/status', 'Admin\Car\CarController@changeStatus');
+
     #transactions and payment api
     Route::get('admin/transaction', 'Admin\transaction\transactionController@getTransactions');
 
@@ -302,6 +310,8 @@ Route::get('/packages/{id}', 'User\trip\PackageController@singlePackageInformati
 Route::get('/tripwisepackages/{tripId}', 'User\trip\PackageController@tripwisePackages');
 Route::post('/hotels', 'User\hotel\hotelController@index')->name('hotel.list');
 Route::get('/hotel/{hotel_id}', 'Admin\hotel\hotelController@getHotelById');
+Route::get('/cars', 'User\Car\CarController@index');
+Route::get('/cars/{id}', 'User\Car\CarController@show');
 Route::get('/guides', 'Admin\guide\guideController@getGuides');
 
 /*************************************Blog api start**************************************/
@@ -327,6 +337,7 @@ Route::middleware(['auth:sanctum', 'users', 'query.monitor'])->group(function ()
     Route::post('/booking/cancle', 'User\booking\bookingController@cancleBooking');
     Route::post('/packages/booking', 'User\trip\PackageController@packageBooking');
     Route::post('/hotel/booking', 'User\hotel\hotelController@hotelBookings');
+    Route::post('/cars/booking', 'User\Car\CarController@book');
     Route::post('/user/createTicket', 'User\ticket\ticketController@createTicket');
     Route::get('/user/ticketList', 'User\ticket\ticketController@ticketList');
     Route::post('/visa/apply', 'User\Visa\VisaApplicationController@apply');

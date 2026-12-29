@@ -24,9 +24,18 @@ class RefundService
             $refunds = DB::table('refunds')
                 ->join('bookings', 'refunds.booking_id', '=', 'bookings.id')
                 ->leftJoin('trips', 'bookings.trip_id', '=', 'trips.id') // hotel and visa refunds have no trip
+                ->leftJoin('car_bookings', 'car_bookings.booking_id', '=', 'bookings.id')
+                ->leftJoin('cars', 'cars.id', '=', 'car_bookings.car_id')
                 ->where('bookings.user_id', $userId)
                 ->orderByDesc('refunds.id')
-                ->get(['refunds.*', 'bookings.booking_type', 'trips.trip_name', 'trips.price', 'trips.departure_time', 'trips.image']);
+                ->get([
+                    'refunds.*',
+                    'bookings.booking_type',
+                    DB::raw('COALESCE(trips.trip_name, cars.name) as trip_name'),
+                    DB::raw('COALESCE(trips.price, car_bookings.total_cost) as price'),
+                    DB::raw('COALESCE(trips.departure_time, car_bookings.pickup_date) as departure_time'),
+                    DB::raw('COALESCE(trips.image, cars.image) as image'),
+                ]);
             return ["status" => true, "data" => $refunds];
         } catch (Exception $ex) {
             Log::alert("RefundService" . $ex->getMessage());

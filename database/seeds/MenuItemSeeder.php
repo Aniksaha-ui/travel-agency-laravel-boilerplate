@@ -170,6 +170,26 @@ class MenuItemSeeder extends Seeder
                 ],
             ],
             [
+                'title' => 'Car Rental',
+                'icon' => 'CarRentalIcon',
+                'location' => 'bottom',
+                'roles' => ['admin'],
+                'children' => [
+                    [
+                        'title' => 'Cars',
+                        'path' => '/admin/cars',
+                        'icon' => 'CarRentalIcon',
+                        'roles' => ['admin'],
+                    ],
+                    [
+                        'title' => 'Car Bookings',
+                        'path' => '/admin/cars/bookings',
+                        'icon' => 'CarRentalIcon',
+                        'roles' => ['admin'],
+                    ],
+                ],
+            ],
+            [
                 'title' => 'Settings', 
                 'icon' => 'HotelManagementIcon',
                 'location' => 'bottom',

@@ -109,6 +109,8 @@ class UserService implements CommonInterface{
                 ->leftJoin('packages', 'bookings.package_id', '=', 'packages.id')
                 ->leftJoin('hotel_bookings', 'bookings.hotel_booking_id', '=', 'hotel_bookings.id')
                 ->leftJoin('hotels', 'hotel_bookings.hotel_id', '=', 'hotels.id')
+                ->leftJoin('car_bookings', 'car_bookings.booking_id', '=', 'bookings.id')
+                ->leftJoin('cars', 'cars.id', '=', 'car_bookings.car_id')
                 ->leftJoin('payments', 'payments.booking_id', '=', 'bookings.id')
                 ->leftJoin('refunds', 'refunds.booking_id', '=', 'bookings.id')
                 ->leftJoin('package_bookings', 'package_bookings.booking_id', '=', 'bookings.id')
@@ -133,6 +135,8 @@ class UserService implements CommonInterface{
                     'trips.price',
                     'packages.name',
                     'hotels.name',
+                    'cars.name',
+                    'car_bookings.pickup_date',
                     'hotel_bookings.check_in_date',
                     'hotel_bookings.check_out_date',
                     'hotel_bookings.booking_status',
@@ -174,6 +178,8 @@ class UserService implements CommonInterface{
                     'trips.price as trip_price',
                     'packages.name as package_name',
                     'hotels.name as hotel_name',
+                    'cars.name as car_name',
+                    'car_bookings.pickup_date',
                     'hotel_bookings.check_in_date',
                     'hotel_bookings.check_out_date',
                     'hotel_bookings.booking_status as hotel_booking_status',
@@ -229,6 +235,8 @@ class UserService implements CommonInterface{
                 ->leftJoin('packages', 'bookings.package_id', '=', 'packages.id')
                 ->leftJoin('hotel_bookings', 'bookings.hotel_booking_id', '=', 'hotel_bookings.id')
                 ->leftJoin('hotels', 'hotel_bookings.hotel_id', '=', 'hotels.id')
+                ->leftJoin('car_bookings', 'car_bookings.booking_id', '=', 'bookings.id')
+                ->leftJoin('cars', 'cars.id', '=', 'car_bookings.car_id')
                 ->where('bookings.user_id', $id)
                 ->orderBy('refunds.created_at', 'desc')
                 ->select(
@@ -240,7 +248,8 @@ class UserService implements CommonInterface{
                     'refunds.created_at',
                     'trips.trip_name',
                     'packages.name as package_name',
-                    'hotels.name as hotel_name'
+                    'hotels.name as hotel_name',
+                    'cars.name as car_name'
                 )
                 ->get();
 
@@ -298,6 +307,10 @@ class UserService implements CommonInterface{
 
         if (!empty($booking->hotel_name)) {
             return $booking->hotel_name;
+        }
+
+        if (!empty($booking->car_name)) {
+            return $booking->car_name;
         }
 
         if (!empty($booking->application_no)) {

@@ -22,6 +22,8 @@ class BookingService
                 ->leftJoin('packages', 'bookings.package_id', '=', 'packages.id')
                 ->leftJoin('hotel_bookings', 'hotel_bookings.id', '=', 'bookings.hotel_booking_id')
                 ->leftJoin('hotels', 'hotels.id', '=', 'hotel_bookings.hotel_id')
+                ->leftJoin('car_bookings', 'car_bookings.booking_id', '=', 'bookings.id')
+                ->leftJoin('cars', 'cars.id', '=', 'car_bookings.car_id')
                 ->when($search, function ($query, $search) {
                     return $query->where('bookings.seat_ids', 'like', '%' . $search . '%')
                         ->orWhere('trips.trip_name', 'like', '%' . $search . '%')
@@ -29,10 +31,11 @@ class BookingService
                         ->orWhere('packages.name', 'like', '%' . $search . '%')
                         ->orWhere('users.name', 'like', '%' . $search . '%')
                         ->orWhere('bookings.booking_type', 'like', '%' . $search . '%')
-                        ->orWhere('hotels.name', 'like', '%' . $search . '%');
+                        ->orWhere('hotels.name', 'like', '%' . $search . '%')
+                        ->orWhere('cars.name', 'like', '%' . $search . '%');
                 })
                 ->orderBy('bookings.id','desc')
-                ->paginate($perPage, ['bookings.id', 'bookings.user_id', 'bookings.seat_ids', 'bookings.booking_type', 'bookings.created_at', 'bookings.status', 'bookings.booking_type', 'trips.trip_name', 'trips.price', 'users.name as username', 'packages.name as package_name', 'users.name', 'users.email', 'hotels.name as hotel_name'], 'page', $page);
+                ->paginate($perPage, ['bookings.id', 'bookings.user_id', 'bookings.seat_ids', 'bookings.booking_type', 'bookings.created_at', 'bookings.status', 'bookings.booking_type', 'trips.trip_name', 'trips.price', 'users.name as username', 'packages.name as package_name', 'users.name', 'users.email', 'hotels.name as hotel_name', 'cars.name as car_name'], 'page', $page);
             return $bookings;
         } catch (Exception $ex) {
             Log::alert("bookingService-index function" . $ex->getMessage());
@@ -179,6 +182,8 @@ class BookingService
                 ->leftJoin('packages', 'packages.id', '=', 'bookings.package_id')
                 ->leftJoin('hotel_bookings', 'hotel_bookings.id', '=', 'bookings.hotel_booking_id')
                 ->leftJoin('hotels', 'hotel_bookings.hotel_id', '=', 'hotels.id')
+                ->leftJoin('car_bookings', 'car_bookings.booking_id', '=', 'bookings.id')
+                ->leftJoin('cars', 'cars.id', '=', 'car_bookings.car_id')
                 ->select(
                     'bookings.id as booking_id',
                     'bookings.status as booking_status',
@@ -205,6 +210,12 @@ class BookingService
                     'hotels.country as hotel_country',
                     'hotel_bookings.check_in_date',
                     'hotel_bookings.check_out_date',
+                    'cars.name as car_name',
+                    'cars.registration_no as car_registration_no',
+                    'car_bookings.pickup_date',
+                    'car_bookings.return_date',
+                    'car_bookings.pickup_address',
+                    'car_bookings.phone as user_phone',
                 )
                 ->where('bookings.id', $bookingId)
                 ->groupBy(
