@@ -155,14 +155,6 @@ Route::middleware(['auth:sanctum', 'admin', 'query.monitor'])->group(function ()
     Route::post('admin/visa/package-documents/update/{id}', 'Admin\Visa\VisaPackageDocumentController@update');
     Route::delete('admin/visa/package-documents/{id}', 'Admin\Visa\VisaPackageDocumentController@destroy');
 
-    Route::get('admin/visa/applications', 'Admin\Visa\VisaApplicationController@index');
-    Route::post('admin/visa/applications/update/{id}', 'Admin\Visa\VisaApplicationController@update');
-    Route::delete('admin/visa/applications/{id}', 'Admin\Visa\VisaApplicationController@destroy');
-    Route::get('admin/visa/applications/{id}', 'Admin\Visa\VisaApplicationController@show');
-    Route::post('admin/visa/assign', 'Admin\Visa\VisaApplicationController@assign');
-    Route::post('admin/visa/document-verify', 'Admin\Visa\VisaApplicationController@documentVerify');
-    Route::post('admin/visa/status-update', 'Admin\Visa\VisaApplicationController@statusUpdate');
-    Route::get('admin/visa/print/{id}', 'Admin\Visa\VisaApplicationController@printApplication');
     /*************************************Visa processing api end**************************************/
 
     /*************************************Guide api start **********************************/
@@ -354,16 +346,8 @@ Route::middleware(['auth:sanctum', 'users', 'query.monitor'])->group(function ()
 });
 
 
-/************************************* User api start *******************************/
-Route::middleware(['auth:sanctum', 'guide'])->group(function () {
-    Route::post('guide/costingByPackageList', 'Admin\guide\guideController@costingByPackageList');
-    Route::post('guide/myAssignPackage', 'Admin\guide\guideController@myAssignPackages');
-    Route::post('guide/myFeedBackByPackage', 'Admin\guide\guideController@myFeedBackByPackage');
-    Route::post('admin/guide/costingbypackage', 'Admin\guide\guideController@costingByPackage');
-    Route::post('admin/guide/costingbypackage/update', 'Admin\guide\guideController@updatePackageCosting');
-    Route::post('admin/guide/costingbypackage/{id}', 'Admin\guide\guideController@findCostingById');
-
-
+// Shared by admins and guides. Register each URL once: a repeat in another group replaces this one.
+Route::middleware(['auth:sanctum', 'admin:guide', 'query.monitor'])->group(function () {
     Route::get('admin/visa/applications', 'Admin\Visa\VisaApplicationController@index');
     Route::post('admin/visa/applications/update/{id}', 'Admin\Visa\VisaApplicationController@update');
     Route::delete('admin/visa/applications/{id}', 'Admin\Visa\VisaApplicationController@destroy');
@@ -372,6 +356,16 @@ Route::middleware(['auth:sanctum', 'guide'])->group(function () {
     Route::post('admin/visa/document-verify', 'Admin\Visa\VisaApplicationController@documentVerify');
     Route::post('admin/visa/status-update', 'Admin\Visa\VisaApplicationController@statusUpdate');
     Route::get('admin/visa/print/{id}', 'Admin\Visa\VisaApplicationController@printApplication');
+});
+
+/************************************* User api start *******************************/
+Route::middleware(['auth:sanctum', 'guide'])->group(function () {
+    Route::post('guide/costingByPackageList', 'Admin\guide\guideController@costingByPackageList');
+    Route::post('guide/myAssignPackage', 'Admin\guide\guideController@myAssignPackages');
+    Route::post('guide/myFeedBackByPackage', 'Admin\guide\guideController@myFeedBackByPackage');
+    Route::post('admin/guide/costingbypackage', 'Admin\guide\guideController@costingByPackage');
+    Route::post('admin/guide/costingbypackage/update', 'Admin\guide\guideController@updatePackageCosting');
+    Route::post('admin/guide/costingbypackage/{id}', 'Admin\guide\guideController@findCostingById');
 });
 
 

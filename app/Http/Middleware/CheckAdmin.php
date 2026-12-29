@@ -4,7 +4,6 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
 
 class CheckAdmin
 {
@@ -13,13 +12,13 @@ class CheckAdmin
      *
      * @param  \Illuminate\Http\Request  $request
      * @param  \Closure  $next
+     * @param  string  ...$extraRoles  roles allowed besides admin, e.g. 'admin:guide'
      * @return mixed
      */
-    public function handle(Request $request, Closure $next)
+    public function handle(Request $request, Closure $next, ...$extraRoles)
     {
-
-        Log::info("request" . $request->user());
-        if (!$request->user() || !$this->isAdmin($request->user())) {
+        $user = $request->user();
+        if (!$user || !($this->isAdmin($user) || in_array($user->role, $extraRoles, true))) {
             return response()->json(['message' => 'Authentication failed'], 403);
         }
         return $next($request);
