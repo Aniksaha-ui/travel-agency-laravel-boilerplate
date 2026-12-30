@@ -93,6 +93,8 @@ Route::middleware(['auth:sanctum', 'admin', 'query.monitor'])->group(function ()
     Route::get('/admin/trip/{tripId}', 'Admin\Trip\TripController@inactiveTripByTripId');
     Route::get('/admin/single/trip/{id}', 'Admin\Trip\TripController@singleTrip');
     Route::post('/admin/trip/update/{id}', 'Admin\Trip\TripController@update');
+    Route::get('/admin/trip-drafts', 'Admin\Trip\TripDraftController@index');
+    Route::post('/admin/trip-drafts/status', 'Admin\Trip\TripDraftController@changeStatus');
 
 
     /*************************************seats api end**************************************/

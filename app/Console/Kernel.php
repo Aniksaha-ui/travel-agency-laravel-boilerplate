@@ -43,6 +43,7 @@ class Kernel extends ConsoleKernel
             $schedule->command('bookings:release-unpaid')->everyFiveMinutes();
             $schedule->command('report:financial_year')->daily();
             $schedule->command('trip:inactiveTrips')->everyFourMinutes();
+            $schedule->command('trips:generate-drafts')->daily();
             $schedule->command('room-prices:update-next-term')->daily();
             $schedule->command('report:generate-daily-balance-pdf')->daily();
             $schedule->call(function () {

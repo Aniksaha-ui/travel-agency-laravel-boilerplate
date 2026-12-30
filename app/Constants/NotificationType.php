@@ -15,5 +15,6 @@ class NotificationType
     public const PACKAGE = "package";
     public const REVIEW = "review";
     public const TICKET = "ticket";
+    public const TRIP_DRAFT = "trip_draft";
     public const VISA = "visa";
 }

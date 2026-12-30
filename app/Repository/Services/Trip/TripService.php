@@ -51,14 +51,14 @@ class TripService implements CommonInterface
         }
     }
 
-    public function store($request)
+    public function store($request, $defaultImage = 'images/trips/default.png')
     {
         DB::beginTransaction();
         try {
             if (request()->hasFile('image')) {
                 $documentLink = FileManageHelper::uploadFile('travel', $request['image']);
             } else {
-                $request['image'] = 'images/trips/default.png';
+                $request['image'] = $defaultImage;
             }
             $insertedData = [
                 'trip_name' => $request['trip_name'],
@@ -132,7 +132,7 @@ class TripService implements CommonInterface
     /**
      * trips keeps the date in departure_time/arrival_time and the clock time as text in departure_at/arrival_at.
      */
-    private function vehicleIsBusy($newTrip)
+    public function vehicleIsBusy($newTrip)
     {
         $moment = function ($date, $clock) {
             return Carbon::parse(Carbon::parse($date)->toDateString() . ' ' . $clock);

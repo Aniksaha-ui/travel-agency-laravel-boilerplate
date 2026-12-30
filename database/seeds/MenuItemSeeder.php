@@ -62,6 +62,13 @@ class MenuItemSeeder extends Seeder
                 'roles' => ['admin'],
             ],
             [
+                'title' => 'Trip Drafts',
+                'path' => '/admin/trip-drafts',
+                'icon' => 'TripManagementIcon',
+                'location' => 'main',
+                'roles' => ['admin'],
+            ],
+            [
                 'title' => 'Package Management',
                 'path' => '/admin/packages',
                 'icon' => 'PackageManagementIcon',
