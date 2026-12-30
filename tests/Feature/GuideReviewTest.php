@@ -21,10 +21,11 @@ class GuideReviewTest extends TestCase
         DB::statement('CREATE TEMPORARY TABLE trips (id INT, trip_name VARCHAR(50), arrival_time DATETIME)');
         DB::statement('CREATE TEMPORARY TABLE packages (id INT, name VARCHAR(50), trip_id INT, image VARCHAR(50))');
         DB::statement('CREATE TEMPORARY TABLE guide_packages (id INT, guide_id INT, package_id INT)');
+        DB::statement('CREATE TEMPORARY TABLE package_bookings (id INT, package_id INT, total_cost INT, payment_status VARCHAR(20))');
         DB::statement('CREATE TEMPORARY TABLE trip_package_costings (guide_id INT, cost_amount INT)');
         DB::statement('CREATE TEMPORARY TABLE guide_performances (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT, guide_id INT, package_id INT, booking_id INT UNIQUE, visa_application_id INT UNIQUE, rating DECIMAL(3,2), feedback TEXT, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL)');
         DB::statement('CREATE TEMPORARY TABLE bookings (id INT, user_id INT, package_id VARCHAR(20), trip_id INT, status VARCHAR(20))');
-        DB::statement('CREATE TEMPORARY TABLE visa_applications (id INT, user_id INT, assigned_to INT, status VARCHAR(20))');
+        DB::statement('CREATE TEMPORARY TABLE visa_applications (id INT, user_id INT, assigned_to INT, status VARCHAR(20), submitted_at DATETIME, approved_at DATETIME, rejected_at DATETIME)');
         DB::statement('CREATE TEMPORARY TABLE test_user_notification_bell LIKE user_notification_bell');
         DB::statement('ALTER TABLE test_user_notification_bell RENAME TO user_notification_bell');
 
@@ -79,6 +80,41 @@ class GuideReviewTest extends TestCase
         $this->postJson('/api/guide/myFeedBackByPackage', ['package_id' => 20])->assertJsonPath('data.data.0.feedback', 'Late');
         $this->signIn('guide', 2);
         $this->postJson('/api/guide/myAssignPackage')->assertJsonPath('data', []);
+    }
+
+    public function testGuideReportsCreditTheRightGuide()
+    {
+        DB::table('users')->insert(['id' => 1, 'name' => 'Admin', 'role' => 'admin']); // users.id 1 is in an older guide_packages row
+        DB::table('guide_performances')->insert([['guide_id' => 7, 'package_id' => 10, 'rating' => 4], ['guide_id' => 7, 'package_id' => 20, 'rating' => 3]]);
+        DB::table('trip_package_costings')->insert([['guide_id' => 7, 'cost_amount' => 500], ['guide_id' => 7, 'cost_amount' => 500]]);
+        DB::table('package_bookings')->insert([
+            ['id' => 1, 'package_id' => 10, 'total_cost' => 3000, 'payment_status' => 'paid'],
+            ['id' => 2, 'package_id' => 20, 'total_cost' => 2000, 'payment_status' => 'paid'],
+            ['id' => 3, 'package_id' => 20, 'total_cost' => 9000, 'payment_status' => 'cancelled'],
+        ]);
+        DB::table('visa_applications')->insert([
+            ['id' => 1, 'assigned_to' => 2, 'status' => 'approved', 'submitted_at' => '2026-01-01', 'approved_at' => '2026-01-04', 'rejected_at' => null],
+            ['id' => 2, 'assigned_to' => 2, 'status' => 'rejected', 'submitted_at' => '2026-01-01', 'approved_at' => '2026-03-01', 'rejected_at' => '2026-01-03'],
+            ['id' => 3, 'assigned_to' => 2, 'status' => 'processing', 'submitted_at' => '2026-01-01', 'approved_at' => null, 'rejected_at' => null],
+            ['id' => 4, 'assigned_to' => 0, 'status' => 'submitted', 'submitted_at' => '2026-01-01', 'approved_at' => null, 'rejected_at' => null],
+        ]);
+        $this->signIn('admin', 99);
+
+        $this->assertEquals([
+            ['guide_id' => 7, 'guide_name' => 'Karim', 'total_reviews' => 2, 'avg_rating' => '3.50', 'total_trip_cost' => 1000, 'total_packages' => 2],
+            ['guide_id' => 2, 'guide_name' => 'Rima', 'total_reviews' => 0, 'avg_rating' => null, 'total_trip_cost' => 0, 'total_packages' => 0],
+        ], $this->getJson('/api/admin/guideEfficency')->json('data'));
+        $this->assertEquals([
+            ['guide_id' => 7, 'guide_name' => 'Karim', 'total_bookings_handled' => 2, 'revenue_generated' => 5000, 'total_cost_to_company' => 1000, 'net_contribution' => 4000],
+            ['guide_id' => 2, 'guide_name' => 'Rima', 'total_bookings_handled' => 0, 'revenue_generated' => 0, 'total_cost_to_company' => 0, 'net_contribution' => 0],
+        ], $this->getJson('/api/admin/guide-performance-vs-cost')->json('data'));
+        $this->assertEquals([
+            ['guide_id' => 2, 'guide_name' => 'Rima', 'total_assigned' => 3, 'in_progress' => 1, 'approved' => 1, 'rejected' => 1, 'avg_days' => '2.5'],
+            ['guide_id' => 7, 'guide_name' => 'Karim', 'total_assigned' => 0, 'in_progress' => 0, 'approved' => 0, 'rejected' => 0, 'avg_days' => null],
+        ], $this->getJson('/api/admin/guide-visa-report')->json('data'));
+
+        $this->signIn('guide', 7);
+        $this->getJson('/api/admin/guide-visa-report')->assertStatus(403);
     }
 
     public function testInvalidReviewsAreRejected()

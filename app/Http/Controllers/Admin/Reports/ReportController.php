@@ -496,6 +496,16 @@ class ReportController extends Controller
         }
     }
 
+    public function guideVisaReport()
+    {
+        try {
+            $response = $this->reportService->guideVisaReport();
+            return $this->serviceResponse($response);
+        } catch (\Exception $ex) {
+            return $this->failedResponse();
+        }
+    }
+
     public function hotelGuestStatusReport()
     {
         try {

@@ -285,6 +285,7 @@ Route::middleware(['auth:sanctum', 'admin', 'query.monitor'])->group(function ()
     Route::get('/admin/monthly-booking-trend', 'Admin\Reports\ReportController@monthlyBookingTrend');
     Route::get('/admin/payment-method-analytics', 'Admin\Reports\ReportController@paymentMethodAnalytics');
     Route::get('/admin/guide-performance-vs-cost', 'Admin\Reports\ReportController@guidePerformanceVsCost');
+    Route::get('/admin/guide-visa-report', 'Admin\Reports\ReportController@guideVisaReport');
     Route::get('/admin/hotel-guest-status-report', 'Admin\Reports\ReportController@hotelGuestStatusReport');
     Route::get('/admin/package-inclusion-revenue', 'Admin\Reports\ReportController@packageInclusionRevenue');
     Route::get('/admin/user-loyalty-analytics', 'Admin\Reports\ReportController@userLoyaltyAnalytics');

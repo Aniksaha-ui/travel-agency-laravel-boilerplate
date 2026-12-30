@@ -6,10 +6,12 @@ use App\Constants\ApiResponseStatus;
 use App\Constants\BookingStatus;
 use App\Constants\BookingType;
 use App\Constants\TicketStatus;
+use App\Constants\VisaApplicationStatus;
 use App\Repository\Services\Guide\GuideService;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use DB;
 
 class ReportService
@@ -311,17 +313,33 @@ class ReportService
     public function guideEfficencyReport()
     {
         try {
+            $packages = $this->guideService->guideAssignments()
+                ->groupBy('guides.user_id')
+                ->pluck(DB::raw('COUNT(DISTINCT packages.id) as total'), 'guides.user_id');
+
+            $reviews = DB::table('guide_performances')
+                ->select('guide_id', DB::raw('COUNT(*) as total'), DB::raw('ROUND(AVG(rating), 2) as average'))
+                ->groupBy('guide_id');
+
+            $costs = DB::table('trip_package_costings')
+                ->select('guide_id', DB::raw('SUM(cost_amount) as total'))
+                ->groupBy('guide_id');
+
             $report = DB::table('users as u')
-                ->join('guide_packages as gp', 'gp.guide_id', '=', 'u.id')
-                ->select(
+                ->leftJoinSub($reviews, 'r', 'r.guide_id', '=', 'u.id')
+                ->leftJoinSub($costs, 'c', 'c.guide_id', '=', 'u.id')
+                ->where('u.role', 'guide')
+                ->orderBy('u.name')
+                ->get([
                     'u.id as guide_id',
                     'u.name as guide_name',
-                    DB::raw('COUNT(DISTINCT gp.package_id) as total_packages'),
-                    DB::raw('(SELECT ROUND(AVG(rating), 2) FROM guide_performances WHERE guide_id = u.id) as avg_rating'),
-                    DB::raw('(SELECT COALESCE(SUM(cost_amount), 0) FROM trip_package_costings WHERE guide_id = u.id) as total_trip_cost')
-                )
-                ->groupBy('u.id', 'u.name') // Include name if strict SQL mode is enabled
-                ->get();
+                    DB::raw('COALESCE(r.total, 0) as total_reviews'),
+                    'r.average as avg_rating',
+                    DB::raw('COALESCE(c.total, 0) as total_trip_cost'),
+                ])
+                ->each(function ($guide) use ($packages) {
+                    $guide->total_packages = $packages[$guide->guide_id] ?? 0;
+                });
             if ($report->count() > 0) {
                 return ["status" => true, "data" => $report, "message" => "Report retrieved successfully"];
             } else {
@@ -1752,11 +1770,12 @@ class ReportService
                 ->select('guide_id', DB::raw('SUM(cost_amount) as total'))
                 ->groupBy('guide_id');
 
-            $report = DB::table('guides as g')
-                ->join('users as u', 'g.user_id', '=', 'u.id')
+            $report = DB::table('users as u')
+                ->where('u.role', 'guide')
                 ->leftJoinSub($bookings, 'b', 'b.user_id', '=', 'u.id')
                 ->leftJoinSub($costs, 'c', 'c.guide_id', '=', 'u.id')
                 ->select(
+                    'u.id as guide_id',
                     'u.name as guide_name',
                     DB::raw('COALESCE(b.total, 0) as total_bookings_handled'),
                     DB::raw('COALESCE(b.revenue, 0) as revenue_generated'),
@@ -1765,6 +1784,39 @@ class ReportService
                 )
                 ->orderByDesc('net_contribution')
                 ->get();
+
+            return ['status' => ApiResponseStatus::SUCCESS, 'message' => "Success", 'data' => $report];
+        } catch (Exception $ex) {
+            Log::alert($ex->getMessage());
+            return ["status" => ApiResponseStatus::FAILED, "message" => "Error"];
+        }
+    }
+
+    public function guideVisaReport()
+    {
+        try {
+            if (!Schema::hasColumn('visa_applications', 'assigned_to')) {
+                return ['status' => ApiResponseStatus::SUCCESS, 'message' => "No Report found", 'data' => []];
+            }
+
+            $approved = VisaApplicationStatus::APPROVED;
+            $rejected = VisaApplicationStatus::REJECTED;
+
+            $report = DB::table('users as u')
+                ->leftJoin('visa_applications as va', 'va.assigned_to', '=', 'u.id')
+                ->where('u.role', 'guide')
+                ->groupBy('u.id', 'u.name')
+                ->orderByDesc('total_assigned')
+                ->orderBy('u.name')
+                ->get([
+                    'u.id as guide_id',
+                    'u.name as guide_name',
+                    DB::raw('COUNT(va.id) as total_assigned'),
+                    DB::raw("COUNT(CASE WHEN va.status NOT IN ('{$approved}', '{$rejected}') THEN 1 END) as in_progress"),
+                    DB::raw("COUNT(CASE WHEN va.status = '{$approved}' THEN 1 END) as approved"),
+                    DB::raw("COUNT(CASE WHEN va.status = '{$rejected}' THEN 1 END) as rejected"),
+                    DB::raw("ROUND(AVG(TIMESTAMPDIFF(HOUR, va.submitted_at, CASE va.status WHEN '{$approved}' THEN va.approved_at WHEN '{$rejected}' THEN va.rejected_at END)) / 24, 1) as avg_days"),
+                ]);
 
             return ['status' => ApiResponseStatus::SUCCESS, 'message' => "Success", 'data' => $report];
         } catch (Exception $ex) {
