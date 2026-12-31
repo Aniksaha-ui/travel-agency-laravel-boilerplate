@@ -406,6 +406,36 @@ class ReportController extends Controller
             return $this->failedResponse();
         }
     }
+    public function businessOverviewReport()
+    {
+        try {
+            $response = $this->reportService->businessOverviewReport();
+            return $this->serviceResponse($response);
+        } catch (\Exception $ex) {
+            return $this->failedResponse();
+        }
+    }
+
+    public function visaPerformanceReport()
+    {
+        try {
+            $response = $this->reportService->visaPerformanceReport();
+            return $this->serviceResponse($response);
+        } catch (\Exception $ex) {
+            return $this->failedResponse();
+        }
+    }
+
+    public function carPerformanceReport()
+    {
+        try {
+            $response = $this->reportService->carPerformanceReport();
+            return $this->serviceResponse($response);
+        } catch (\Exception $ex) {
+            return $this->failedResponse();
+        }
+    }
+
     public function hotelPerformanceReport()
     {
         try {

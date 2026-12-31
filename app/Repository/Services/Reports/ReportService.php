@@ -16,6 +16,8 @@ use DB;
 
 class ReportService
 {
+    // A payment row is also saved before the customer pays online. Only a paid or refunded booking brought in money.
+    private const MONEY_RECEIVED = "(b.status = '" . BookingStatus::PAID . "' OR r.booking_id IS NOT NULL)";
 
     private $guideService;
 
@@ -1583,20 +1585,114 @@ class ReportService
         }
     }
 
+    /**
+     * Every booking (b) with its payment (p) and refund (r). A booking has one payment at most.
+     */
+    private function bookingMoney()
+    {
+        $refunds = DB::table('refunds')->select('booking_id', DB::raw('SUM(amount) as amount'))->groupBy('booking_id');
+
+        return DB::table('bookings as b')
+            ->leftJoin('payments as p', 'p.booking_id', '=', 'b.id')
+            ->leftJoinSub($refunds, 'r', 'r.booking_id', '=', 'b.id');
+    }
+
+    public function businessOverviewReport()
+    {
+        try {
+            $received = 'COALESCE(SUM(CASE WHEN ' . self::MONEY_RECEIVED . ' THEN p.amount END), 0)';
+
+            $report = $this->bookingMoney()
+                ->select(
+                    // Hotel bookings are saved as "hotel booking".
+                    DB::raw("CASE WHEN b.booking_type = 'hotel booking' THEN '" . BookingType::HOTEL . "' ELSE b.booking_type END as module"),
+                    DB::raw('COUNT(b.id) as total_bookings'),
+                    DB::raw("COUNT(CASE WHEN b.status = 'paid' THEN 1 END) as paid_bookings"),
+                    DB::raw("COUNT(CASE WHEN b.status = 'pending' THEN 1 END) as pending_bookings"),
+                    DB::raw("COUNT(CASE WHEN b.status = 'cancelled' THEN 1 END) as cancelled_bookings"),
+                    DB::raw("{$received} as total_collected"),
+                    DB::raw('COALESCE(SUM(r.amount), 0) as total_refunded'),
+                    DB::raw("{$received} - COALESCE(SUM(r.amount), 0) as net_revenue")
+                )
+                ->groupBy('module')
+                ->orderByDesc('net_revenue')
+                ->get();
+
+            return ['status' => ApiResponseStatus::SUCCESS, 'message' => "Success", 'data' => $report];
+        } catch (Exception $ex) {
+            Log::alert('ReportService - businessOverviewReport error: ' . $ex->getMessage());
+            return ["status" => ApiResponseStatus::FAILED, "data" => [], "message" => "Server error"];
+        }
+    }
+
+    public function visaPerformanceReport()
+    {
+        try {
+            $report = DB::table('visa_applications')
+                ->where('status', '!=', VisaApplicationStatus::DRAFT)
+                ->select(
+                    DB::raw("CONCAT(country_name_snapshot, ' - ', visa_type_snapshot) as visa_name"),
+                    DB::raw('COUNT(id) as total_applications'),
+                    DB::raw("COUNT(CASE WHEN status NOT IN ('approved', 'rejected') THEN 1 END) as in_progress"),
+                    DB::raw("COUNT(CASE WHEN status = 'approved' THEN 1 END) as approved"),
+                    DB::raw("COUNT(CASE WHEN status = 'rejected' THEN 1 END) as rejected"),
+                    DB::raw("ROUND(AVG(CASE status WHEN 'approved' THEN 100 WHEN 'rejected' THEN 0 END), 1) as approval_rate"),
+                    DB::raw("COALESCE(SUM(CASE WHEN payment_status = 'paid' THEN fee_snapshot END), 0) as total_revenue")
+                )
+                ->groupBy('visa_name')
+                ->orderByDesc('total_applications')
+                ->get();
+
+            return ['status' => ApiResponseStatus::SUCCESS, 'message' => "Success", 'data' => $report];
+        } catch (Exception $ex) {
+            Log::alert('ReportService - visaPerformanceReport error: ' . $ex->getMessage());
+            return ["status" => ApiResponseStatus::FAILED, "data" => [], "message" => "Server error"];
+        }
+    }
+
+    public function carPerformanceReport()
+    {
+        try {
+            $report = DB::table('cars as c')
+                ->leftJoin('car_bookings as cb', 'cb.car_id', '=', 'c.id')
+                ->leftJoin('bookings as b', 'b.id', '=', 'cb.booking_id')
+                ->select(
+                    'c.id as car_id',
+                    DB::raw("CONCAT(c.name, ' (', c.registration_no, ')') as car_name"),
+                    DB::raw("COUNT(CASE WHEN b.status = 'paid' THEN 1 END) as paid_rentals"),
+                    DB::raw("COUNT(CASE WHEN b.status = 'cancelled' THEN 1 END) as cancelled_rentals"),
+                    // The pickup day and the return day are both charged.
+                    DB::raw("COALESCE(SUM(CASE WHEN b.status = 'paid' THEN DATEDIFF(cb.return_date, cb.pickup_date) + 1 END), 0) as days_rented"),
+                    DB::raw("COALESCE(SUM(CASE WHEN b.status = 'paid' THEN cb.total_cost END), 0) as total_revenue")
+                )
+                ->groupBy('c.id', 'c.name', 'c.registration_no')
+                ->orderByDesc('total_revenue')
+                ->get();
+
+            return ['status' => ApiResponseStatus::SUCCESS, 'message' => "Success", 'data' => $report];
+        } catch (Exception $ex) {
+            Log::alert('ReportService - carPerformanceReport error: ' . $ex->getMessage());
+            return ["status" => ApiResponseStatus::FAILED, "data" => [], "message" => "Server error"];
+        }
+    }
+
     public function hotelPerformanceReport()
     {
         try {
             $report = DB::table('hotels as h')
                 ->leftJoin('hotel_bookings as hb', 'h.id', '=', 'hb.hotel_id')
                 ->select(
+                    'h.id as hotel_id',
                     'h.name as hotel_name',
-                    'h.location',
-                    'h.star_rating',
-                    DB::raw('COUNT(hb.id) as total_bookings'),
-                    DB::raw('COALESCE(SUM(hb.total_cost), 0) as total_revenue'),
-                    DB::raw('COALESCE(AVG(hb.total_cost), 0) as avg_booking_value')
+                    'h.city',
+                    DB::raw("COUNT(CASE WHEN hb.payment_status = 'paid' THEN 1 END) as paid_bookings"),
+                    DB::raw("COUNT(CASE WHEN hb.payment_status = 'cancelled' THEN 1 END) as cancelled_bookings"),
+                    DB::raw("COALESCE(SUM(CASE WHEN hb.payment_status = 'paid' THEN hb.total_persons END), 0) as total_guests"),
+                    // A same-day stay is charged as one night.
+                    DB::raw("COALESCE(SUM(CASE WHEN hb.payment_status = 'paid' THEN GREATEST(DATEDIFF(hb.check_out_date, hb.check_in_date), 1) END), 0) as nights_sold"),
+                    DB::raw("COALESCE(SUM(CASE WHEN hb.payment_status = 'paid' THEN hb.total_cost END), 0) as total_revenue")
                 )
-                ->groupBy('h.id', 'h.name', 'h.location', 'h.star_rating')
+                ->groupBy('h.id', 'h.name', 'h.city')
                 ->orderByDesc('total_revenue')
                 ->get();
 
@@ -1740,14 +1836,18 @@ class ReportService
     public function paymentMethodAnalytics()
     {
         try {
-            $report = DB::table('payments')
+            $report = $this->bookingMoney()
+                ->whereRaw(self::MONEY_RECEIVED)
+                ->whereNotNull('p.id')
                 ->select(
-                    'payment_method',
-                    DB::raw('COUNT(id) as usage_count'),
-                    DB::raw('SUM(amount) as total_collected')
+                    'p.payment_method',
+                    DB::raw('COUNT(p.id) as total_payments'),
+                    DB::raw('SUM(p.amount) as total_collected'),
+                    DB::raw('COALESCE(SUM(r.amount), 0) as total_refunded'),
+                    DB::raw('SUM(p.amount) - COALESCE(SUM(r.amount), 0) as net_amount')
                 )
-                ->groupBy('payment_method')
-                ->orderByDesc('usage_count')
+                ->groupBy('p.payment_method')
+                ->orderByDesc('net_amount')
                 ->get();
 
             return ['status' => ApiResponseStatus::SUCCESS, 'message' => "Success", 'data' => $report];
@@ -1894,17 +1994,26 @@ class ReportService
     public function routeEfficiencyAnalytics()
     {
         try {
+            $soldSeats = DB::table('booking_seats')
+                ->join('bookings', 'bookings.id', '=', 'booking_seats.booking_id')
+                ->where('bookings.status', BookingStatus::PAID)
+                ->select('bookings.trip_id', DB::raw('COUNT(*) as total'))
+                ->groupBy('bookings.trip_id');
+
+            // Only trips that have left: a trip still on sale would lower the rate.
             $report = DB::table('routes as r')
                 ->join('trips as t', 'r.id', '=', 't.route_id')
                 ->join('vehicles as v', 't.vehicle_id', '=', 'v.id')
-                ->leftJoin('bookings as b', 't.id', '=', 'b.trip_id')
+                ->leftJoinSub($soldSeats, 's', 's.trip_id', '=', 't.id')
+                ->where('t.departure_time', '<', now())
                 ->select(
+                    'r.id as route_id',
                     'r.route_name',
-                    DB::raw('COUNT(DISTINCT t.id) as trip_count'),
+                    DB::raw('COUNT(t.id) as total_trips'),
                     DB::raw('SUM(v.total_seats) as total_capacity'),
-                    DB::raw('COUNT(b.id) as seats_filled'),
-                    DB::raw('SUM(t.price) as potential_revenue'),
-                    DB::raw('ROUND((COUNT(b.id) / SUM(v.total_seats)) * 100, 2) as fill_rate')
+                    DB::raw('COALESCE(SUM(s.total), 0) as seats_filled'),
+                    DB::raw('SUM(v.total_seats) - COALESCE(SUM(s.total), 0) as empty_seats'),
+                    DB::raw('ROUND(COALESCE(SUM(s.total), 0) / NULLIF(SUM(v.total_seats), 0) * 100, 1) as fill_rate')
                 )
                 ->groupBy('r.id', 'r.route_name')
                 ->orderByDesc('fill_rate')
